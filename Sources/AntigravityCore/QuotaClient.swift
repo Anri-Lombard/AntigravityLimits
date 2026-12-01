@@ -92,13 +92,52 @@ public actor QuotaClient {
     private static let loadCodeAssistEndpoint = URL(string: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist")!
     private static let quotaSummaryEndpoint = URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")!
 
-    private static let userAgent: String = {
+    private static let fallbackHubVersion = "2.36.0"
+
+    // Google gates the Gemini quota group on minimum hub versions, so read the
+    // installed Antigravity app version per request instead of hardcoding.
+    public static func resolveUserAgent(
+        plistPaths: [String]? = nil
+    ) -> String {
+        let installed = installedAntigravityVersion(plistPaths: plistPaths ?? defaultAntigravityPlistPaths)
+        let version = installed.flatMap { isNewer($0, than: fallbackHubVersion) ? $0 : nil } ?? fallbackHubVersion
         #if arch(arm64)
-        "antigravity/hub/2.9.1 darwin/arm64"
+        return "antigravity/hub/\(version) darwin/arm64"
         #else
-        "antigravity/hub/2.9.1 darwin/amd64"
+        return "antigravity/hub/\(version) darwin/amd64"
         #endif
-    }()
+    }
+
+    private static var defaultAntigravityPlistPaths: [String] {
+        [
+            "/Applications/Antigravity.app/Contents/Info.plist",
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Applications/Antigravity.app/Contents/Info.plist").path,
+        ]
+    }
+
+    private static func installedAntigravityVersion(plistPaths: [String]) -> String? {
+        for path in plistPaths {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let raw = plist["CFBundleShortVersionString"] as? String
+            else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    private static func isNewer(_ lhs: String, than rhs: String) -> Bool {
+        let a = lhs.split(separator: ".").map { Int($0) ?? 0 }
+        let b = rhs.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
 
     private let store: CredentialsStore
     private let session: URLSession
@@ -144,7 +183,7 @@ public actor QuotaClient {
         request.httpMethod = "POST"
         request.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.resolveUserAgent(), forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["project": projectId])
 
         let (data, response) = try await session.data(for: request)
@@ -163,7 +202,7 @@ public actor QuotaClient {
         request.httpMethod = "POST"
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.resolveUserAgent(), forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "metadata": [
                 "ideType": "ANTIGRAVITY",

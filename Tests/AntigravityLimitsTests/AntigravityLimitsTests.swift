@@ -523,4 +523,29 @@ struct AntigravityLimitsTests {
         let val = try #require(ins.valuePerWeeklyPctUSD)
         #expect(abs(val - 20.0) < 1.0)
     }
+
+    @Test
+    func userAgentTracksNewerInstalledAntigravityWithoutRegressingBelowFloor() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-ua-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let newerPlist = tmpDir.appendingPathComponent("newer.plist")
+        let olderPlist = tmpDir.appendingPathComponent("older.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleShortVersionString": "2.41.3"],
+            format: .xml,
+            options: 0
+        ).write(to: newerPlist)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleShortVersionString": "2.9.1"],
+            format: .xml,
+            options: 0
+        ).write(to: olderPlist)
+
+        #expect(QuotaClient.resolveUserAgent(plistPaths: [newerPlist.path]).hasPrefix("antigravity/hub/2.41.3 "))
+        #expect(QuotaClient.resolveUserAgent(plistPaths: [olderPlist.path]).hasPrefix("antigravity/hub/2.36.0 "))
+        #expect(QuotaClient.resolveUserAgent(plistPaths: ["/nonexistent/Info.plist"]).hasPrefix("antigravity/hub/2.36.0 "))
+    }
 }

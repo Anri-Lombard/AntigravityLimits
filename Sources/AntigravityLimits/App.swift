@@ -193,7 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let result = try await self.client.fetchSnapshot()
                 fetchedSnap = result
                 self.snapshot = result
-                self.lastError = nil
+                self.lastError = result.geminiWeekly == nil
+                    ? "Gemini quota missing from API response (Antigravity client version may need updating)."
+                    : nil
             } catch is CancellationError {
                 return
             } catch {
