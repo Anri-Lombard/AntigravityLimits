@@ -66,6 +66,45 @@ struct AntigravityLimitsTests {
     }
 
     @Test
+    func parsesGroupModelSubtitlesAndSurfacesExtraGroups() throws {
+        let json = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen",
+              "buckets": [
+                { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.56 },
+                { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.98 }
+              ]
+            },
+            {
+              "displayName": "Claude and GPT models",
+              "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+              "buckets": [
+                { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1.0 },
+                { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0 }
+              ]
+            },
+            {
+              "displayName": "Experimental Models",
+              "description": "Models within this group: Future Model X",
+              "buckets": [
+                { "bucketId": "exp-5h", "window": "5h", "remainingFraction": 0.8 }
+              ]
+            }
+          ]
+        }
+        """
+        let snap = try QuotaSummaryParser.parse(data: Data(json.utf8), accountEmail: nil)
+        #expect(snap.geminiGroup?.modelsSubtitle == "Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen")
+        #expect(snap.claudeGroup?.modelsSubtitle == "Claude Opus 5.5, Claude Sonnet 5.5")
+        #expect(snap.extraGroups.count == 1)
+        #expect(snap.extraGroups.first?.displayName == "Experimental Models")
+        #expect(snap.extraGroups.first?.modelsSubtitle == "Future Model X")
+    }
+
+    @Test
     func menuBarAddsRunOutSuffixOnlyWhenForecastCentralRunsOut() throws {
         let now = try #require(QuotaFormatter.parseISO8601("2026-11-28T17:00:00Z"))
         let reset = now.addingTimeInterval(5 * 24 * 3600)

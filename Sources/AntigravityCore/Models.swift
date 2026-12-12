@@ -62,6 +62,18 @@ public struct QuotaGroup: Sendable, Equatable, Identifiable {
         self.description = description
         self.buckets = buckets
     }
+
+    /// Concise model list parsed from the API's group description (e.g. "Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen").
+    public var modelsSubtitle: String? {
+        guard var raw = description?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let prefix = "models within this group:"
+        if raw.lowercased().hasPrefix(prefix) {
+            raw = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw.isEmpty ? nil : raw
+    }
 }
 
 public struct QuotaSnapshot: Sendable, Equatable {
@@ -84,28 +96,41 @@ public struct QuotaSnapshot: Sendable, Equatable {
         return nil
     }
 
+    public var geminiGroup: QuotaGroup? {
+        groups.first(where: { $0.buckets.contains(where: { $0.id == "gemini-weekly" || $0.id == "gemini-5h" }) })
+            ?? groups.first(where: { $0.displayName.localizedCaseInsensitiveContains("gemini") })
+    }
+
+    public var claudeGroup: QuotaGroup? {
+        groups.first(where: { $0.buckets.contains(where: { $0.id == "3p-weekly" || $0.id == "3p-5h" }) })
+            ?? groups.first(where: {
+                $0.id != geminiGroup?.id && !$0.displayName.localizedCaseInsensitiveContains("gemini")
+            })
+    }
+
+    public var extraGroups: [QuotaGroup] {
+        let primaryIDs = Set([geminiGroup?.id, claudeGroup?.id].compactMap { $0 })
+        return groups.filter { !primaryIDs.contains($0.id) }
+    }
+
     public var geminiWeekly: QuotaBucket? {
         bucket(id: "gemini-weekly")
-            ?? groups.first(where: { $0.displayName.localizedCaseInsensitiveContains("gemini") })?
-                .buckets.first(where: { $0.windowKind == .weekly })
+            ?? geminiGroup?.buckets.first(where: { $0.windowKind == .weekly })
     }
 
     public var geminiFiveHour: QuotaBucket? {
         bucket(id: "gemini-5h")
-            ?? groups.first(where: { $0.displayName.localizedCaseInsensitiveContains("gemini") })?
-                .buckets.first(where: { $0.windowKind == .fiveHour })
+            ?? geminiGroup?.buckets.first(where: { $0.windowKind == .fiveHour })
     }
 
     public var claudeWeekly: QuotaBucket? {
         bucket(id: "3p-weekly")
-            ?? groups.first(where: { !$0.displayName.localizedCaseInsensitiveContains("gemini") })?
-                .buckets.first(where: { $0.windowKind == .weekly })
+            ?? claudeGroup?.buckets.first(where: { $0.windowKind == .weekly })
     }
 
     public var claudeFiveHour: QuotaBucket? {
         bucket(id: "3p-5h")
-            ?? groups.first(where: { !$0.displayName.localizedCaseInsensitiveContains("gemini") })?
-                .buckets.first(where: { $0.windowKind == .fiveHour })
+            ?? claudeGroup?.buckets.first(where: { $0.windowKind == .fiveHour })
     }
 }
 
@@ -300,8 +325,7 @@ public enum QuotaFormatter {
         guard let weekly = snapshot?.geminiWeekly else {
             return MenuBarDisplay(primaryText: "–", warningSuffix: nil, accessibilityText: "Antigravity limits")
         }
-        let pctInt = Int(weekly.remainingPercent.rounded())
-        if pctInt <= 0 {
+        if weekly.remainingFraction <= 0 {
             let untilReset = weekly.resetTime.map { max(0, $0.timeIntervalSince(now)) } ?? 0
             let suffix = untilReset > 0 ? compactDuration(untilReset) : "reset"
             return MenuBarDisplay(
@@ -312,7 +336,8 @@ public enum QuotaFormatter {
         }
 
         let pace = QuotaPace.compute(for: weekly, now: now)
-        let primary = pace.map { "\(pctInt)% \($0.signedDeltaText)" } ?? "\(pctInt)%"
+        let percent = weekly.percentText(at: now)
+        let primary = pace.map { "\(percent) \($0.signedDeltaText)" } ?? percent
 
         if let runOut = forecast?.runOut.central, runOut < (weekly.resetTime ?? .distantFuture) {
             let eta = max(0, runOut.timeIntervalSince(now))
@@ -320,14 +345,14 @@ public enum QuotaFormatter {
             return MenuBarDisplay(
                 primaryText: primary,
                 warningSuffix: suffix,
-                accessibilityText: "Antigravity Gemini weekly \(pctInt) percent left, runs out in \(suffix)"
+                accessibilityText: "Antigravity Gemini weekly \(percent) left, runs out in \(suffix)"
             )
         }
 
         return MenuBarDisplay(
             primaryText: primary,
             warningSuffix: nil,
-            accessibilityText: "Antigravity Gemini weekly \(pctInt) percent left"
+            accessibilityText: "Antigravity Gemini weekly \(percent) left"
         )
     }
 

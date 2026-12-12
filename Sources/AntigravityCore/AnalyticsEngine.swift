@@ -564,11 +564,13 @@ public enum AnalyticsEngine {
         var cycles: [WeeklyCycle] = []
         var current: [QuotaHistoryEntry] = []
         var currentReset: Date?
+        var baseline: QuotaHistoryEntry?
 
         for entry in all {
             guard let r = entry.resetsAt else { continue }
             // Ignore idle 0% sliding resets before first use unless we already have active points.
             if current.isEmpty && entry.usedPercent <= 0.001 {
+                baseline = entry
                 continue
             }
 
@@ -586,10 +588,16 @@ public enum AnalyticsEngine {
                     ))
                     current = []
                     currentReset = nil
-                    if entry.usedPercent <= 0.001 { continue }
+                    if entry.usedPercent <= 0.001 { baseline = entry; continue }
                 }
             }
 
+            // An observed zero with the same reset is a real baseline for the first increase.
+            if current.isEmpty, let zero = baseline, let reset = zero.resetsAt,
+               abs(r.timeIntervalSince(reset)) <= 300 {
+                current.append(zero)
+            }
+            baseline = nil
             current.append(entry)
             currentReset = r
         }
@@ -647,12 +655,30 @@ public enum AnalyticsEngine {
         return Array(samples.suffix(21))
     }
 
+    /// Uses Codex quota readings for the forecast and local tokens only to learn busy hours.
+    public static func codexForecast(bucket: QuotaBucket, history: QuotaHistoryData, usage: UsageCacheSnapshot,
+                                     now: Date, calendar: Calendar = .current) -> Forecast? {
+        guard let reset = bucket.resetTime, reset > now else { return nil }
+        let weights = computeHourOfDayShareCurve(usage: usage, pricing: nil, now: now, calendar: calendar)
+        if bucket.windowKind == .fiveHour {
+            return computeSessionForecast(liveBucket: bucket, sessionEntries: history.session, hourShares: weights,
+                                          now: now, calendar: calendar)
+        }
+        guard bucket.windowKind == .weekly, reset.timeIntervalSince(now) <= weeklySeconds else { return nil }
+        let cycles = segmentWeeklyCycles(entries: history.weekly, liveBucket: bucket, now: now)
+        guard let active = cycles.last, abs(active.scheduledReset.timeIntervalSince(reset)) < 300 else { return nil }
+        let days = computeFullDayWeeklyBurns(cycles: cycles, now: now, calendar: calendar)
+        return computeWeeklyForecast(liveBucket: bucket, cycleStart: reset.addingTimeInterval(-weeklySeconds),
+                                     resetDate: reset, currentEntries: active.entries, dailyBurns: days,
+                                     hourShares: weights, now: now, calendar: calendar)
+    }
+
     // MARK: - Hour-of-Day Share Curve S(h)
 
     /// Returns 25 cumulative shares `S[0]...S[24]` where `S[0] = 0`, `S[24] = 1`.
     private static func computeHourOfDayShareCurve(
         usage: UsageCacheSnapshot,
-        pricing: PricingConfig,
+        pricing: PricingConfig?,
         now: Date,
         calendar: Calendar
     ) -> [Double] {
@@ -665,8 +691,9 @@ public enum AnalyticsEngine {
             guard day < todayStart else { continue }
             let hour = calendar.component(.hour, from: date)
             guard (0..<24).contains(hour) else { continue }
-            var usd = 0.0
+            var weight = 0.0
             for (model, tok) in models {
+                guard let pricing else { weight += Double(tok.totalTokens); continue }
                 if let c = pricing.costUSD(
                     model: model,
                     input: tok.inputTokens,
@@ -674,13 +701,13 @@ public enum AnalyticsEngine {
                     cacheRead: tok.cacheReadTokens,
                     cacheWrite: tok.cacheWriteTokens
                 ) {
-                    usd += c.total
+                    weight += c.total
                 }
             }
             if dayHourly[day] == nil {
                 dayHourly[day] = [Double](repeating: 0, count: 24)
             }
-            dayHourly[day]![hour] += usd
+            dayHourly[day]![hour] += weight
         }
 
         let validDays = dayHourly.values.filter { $0.reduce(0, +) >= 10.0 }
@@ -757,7 +784,7 @@ public enum AnalyticsEngine {
 
         // Gate: >= 3 rising snapshots in current cycle.
         var rising = 0
-        for i in 1..<currentEntries.count {
+        for i in currentEntries.indices.dropFirst() {
             if currentEntries[i].usedPercent > currentEntries[i - 1].usedPercent + 0.01 {
                 rising += 1
             }
@@ -788,86 +815,71 @@ public enum AnalyticsEngine {
         let remUsageDays = remainingUsageDays(from: now, to: resetDate, curve: hourShares, calendar: calendar)
         guard remUsageDays > 0 else { return nil }
 
+        let stepCount = min(56, max(8, Int(ceil(remainingTime / 7200))))
+        let dt = remainingTime / Double(stepCount)
+        let shares = (0...stepCount).map { i in
+            remainingUsageDays(from: now, to: now.addingTimeInterval(Double(i) * dt),
+                               curve: hourShares, calendar: calendar)
+        }
         let quality: Forecast.Quality
-        let p10Used: Double
-        let p50Used: Double
-        let p90Used: Double
-
+        let quantiles: [Forecast.Quantiles]
         if dailyBurns.count >= 3 {
             quality = .bootstrap(days: dailyBurns.count)
-            // Deterministic SplitMix64 bootstrap seeded by cycle start + current hour so UI stays stable across redraws.
-            var rng = SplitMix64(seed: UInt64(max(1, Int64(cycleStart.timeIntervalSince1970))) ^ UInt64(Int64(now.timeIntervalSince1970) / 3600))
-            let sims = 2000
-            let fullChunks = Int(floor(remUsageDays))
-            let tailFrac = remUsageDays - Double(fullChunks)
-            var totals = [Double](repeating: 0, count: sims)
-            for s in 0..<sims {
-                var added = 0.0
-                for _ in 0..<fullChunks {
-                    let pick = dailyBurns[Int(rng.next() % UInt64(dailyBurns.count))]
-                    added += pick
+            let hour = Int64(now.timeIntervalSince1970 / 3600)
+            var rng = SplitMix64(seed: UInt64(bitPattern: Int64(cycleStart.timeIntervalSince1970) ^ hour))
+            let simulations = 2000
+            // Each trial follows one sequence of days across all horizons.
+            let days = Int(ceil(remUsageDays))
+            var values = shares.map { _ in [Double](repeating: 0, count: simulations) }
+            for trial in 0..<simulations {
+                var sums = [0.0]
+                for _ in 0..<days {
+                    let draw = dailyBurns[Int(rng.next() % UInt64(dailyBurns.count))]
+                    sums.append(sums[sums.count - 1] + draw)
                 }
-                if tailFrac > 0.0001 {
-                    let pick = dailyBurns[Int(rng.next() % UInt64(dailyBurns.count))]
-                    added += pick * tailFrac
+                for (i, share) in shares.enumerated() {
+                    let position = min(Double(days), max(0, share))
+                    let index = min(days - 1, Int(position))
+                    let portion = position - Double(index)
+                    values[i][trial] = usedNow + sums[index] + portion * (sums[index + 1] - sums[index])
                 }
-                totals[s] = usedNow + added
             }
-            totals.sort()
-            p10Used = percentile(totals, 0.10)
-            p50Used = percentile(totals, 0.50)
-            p90Used = percentile(totals, 0.90)
+            quantiles = values.map { row in
+                let sorted = row.sorted()
+                return .init(p10: percentile(sorted, 0.10), p50: percentile(sorted, 0.50), p90: percentile(sorted, 0.90))
+            }
         } else {
             quality = .rough
-            let cycleDailyRate = usedNow / max(0.25, elapsed / 86400.0)
-            p10Used = usedNow + cycleDailyRate * 0.6 * remUsageDays
-            p50Used = usedNow + cycleDailyRate * 1.0 * remUsageDays
-            p90Used = usedNow + cycleDailyRate * 1.6 * remUsageDays
-        }
-
-        // Build hourly stepped trajectories (<= 60 pts) weighted by hour-of-day share increments.
-        let stepCount = min(56, max(8, Int(ceil(remainingTime / (2 * 3600)))))
-        let dt = remainingTime / Double(stepCount)
-        var cumulativeShares = [Double](repeating: 0, count: stepCount + 1)
-        for i in 1...stepCount {
-            let t = now.addingTimeInterval(Double(i) * dt)
-            cumulativeShares[i] = remainingUsageDays(from: now, to: t, curve: hourShares, calendar: calendar)
-        }
-        let totalShare = max(1e-6, cumulativeShares[stepCount])
-
-        func buildCurve(endUsed: Double) -> (points: [CGPoint], runOutDate: Date?) {
-            let delta = max(0, endUsed - usedNow)
-            var pts: [CGPoint] = []
-            var runOut: Date?
-            for i in 0...stepCount {
-                let frac = cumulativeShares[i] / totalShare
-                let u = usedNow + delta * frac
-                let t = now.addingTimeInterval(Double(i) * dt)
-                let rem = max(0, 100 - u)
-                pts.append(CGPoint(x: max(0, min(weeklySeconds, t.timeIntervalSince(cycleStart))), y: rem))
-                if runOut == nil, u >= 100 {
-                    if i == 0 {
-                        runOut = now
-                    } else {
-                        let prevU = usedNow + delta * (cumulativeShares[i - 1] / totalShare)
-                        let interp = (u > prevU) ? (100 - prevU) / (u - prevU) : 0
-                        runOut = now.addingTimeInterval((Double(i - 1) + max(0, min(1, interp))) * dt)
-                    }
-                }
+            let rate = usedNow / max(0.25, elapsed / 86400)
+            quantiles = shares.map { share in
+                let added = rate * share
+                return .init(p10: usedNow + added * 0.6, p50: usedNow + added, p90: usedNow + added * 1.6)
             }
-            return (pts, runOut)
         }
 
-        let c10 = buildCurve(endUsed: p10Used)
-        let c50 = buildCurve(endUsed: p50Used)
-        let c90 = buildCurve(endUsed: p90Used)
+        func curve(_ key: KeyPath<Forecast.Quantiles, Double>) -> (points: [CGPoint], runOutDate: Date?) {
+            var points = [CGPoint]()
+            var previous = usedNow
+            var out: Date?
+            for (i, row) in quantiles.enumerated() {
+                let used = row[keyPath: key]
+                points.append(CGPoint(x: min(weeklySeconds, elapsed + Double(i) * dt), y: max(0, 100 - used)))
+                if out == nil, used >= 100 {
+                    let part = used > previous ? (100 - previous) / (used - previous) : 0
+                    out = now.addingTimeInterval((Double(max(0, i - 1)) + max(0, min(1, part))) * dt)
+                }
+                previous = used
+            }
+            return (points, out)
+        }
+        let c10 = curve(\.p10), c50 = curve(\.p50), c90 = curve(\.p90)
 
         return Forecast(
             cycleStart: cycleStart,
             reset: resetDate,
             now: now,
             usedNow: usedNow,
-            atReset: .init(p10: p10Used, p50: p50Used, p90: p90Used),
+            atReset: quantiles[stepCount],
             runOut: .init(early: c90.runOutDate, central: c50.runOutDate, late: c10.runOutDate),
             straightLineUsedAtReset: straightLine,
             recent24hUsedAtReset: recent24h,
@@ -893,11 +905,11 @@ public enum AnalyticsEngine {
         guard elapsed >= 30 * 60, remaining > 0 else { return nil }
 
         let windowPts = sessionEntries
-            .filter { $0.capturedAt >= start && $0.capturedAt <= now }
+            .filter { $0.capturedAt >= start && $0.capturedAt <= now && abs(($0.resetsAt ?? reset).timeIntervalSince(reset)) <= 300 }
             .sorted { $0.capturedAt < $1.capturedAt }
 
         var rising = 0
-        for i in 1..<windowPts.count {
+        for i in windowPts.indices.dropFirst() {
             if windowPts[i].usedPercent > windowPts[i - 1].usedPercent + 0.01 {
                 rising += 1
             }
@@ -942,7 +954,10 @@ public enum AnalyticsEngine {
             runOut: .init(early: eta(targetEnd: p90), central: eta(targetEnd: p50), late: eta(targetEnd: p10)),
             straightLineUsedAtReset: live.usedPercent / elapsed * sessionSeconds,
             recent24hUsedAtReset: nil,
-            curves: .init(p10: [], p50: [], p90: []),
+            curves: .init(p10: [], p50: [
+                CGPoint(x: elapsed, y: live.remainingPercent),
+                CGPoint(x: sessionSeconds, y: max(0, 100 - p50))
+            ], p90: []),
             quality: .rough
         )
     }

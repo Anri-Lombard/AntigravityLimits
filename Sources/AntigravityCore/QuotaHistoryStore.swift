@@ -26,13 +26,13 @@ public struct QuotaHistoryData: Codable, Sendable, Equatable {
 
 public actor QuotaHistoryStore {
     public let fileURL: URL
-    public let seedURL: URL
+    public let seedURL: URL?
     private var data: QuotaHistoryData?
     private static let retentionDays: TimeInterval = 90 * 24 * 3600
 
     public init(
         fileURL: URL = QuotaHistoryStore.defaultURL(),
-        seedURL: URL = QuotaHistoryStore.defaultSeedURL()
+        seedURL: URL? = QuotaHistoryStore.defaultSeedURL()
     ) {
         self.fileURL = fileURL
         self.seedURL = seedURL
@@ -63,7 +63,7 @@ public actor QuotaHistoryStore {
             return decoded
         }
         // First run: import preferred account from preserved CodexBar history if present.
-        let seeded = Self.importSeedHistory(from: seedURL)
+        let seeded = seedURL.map { Self.importSeedHistory(from: $0) } ?? QuotaHistoryData()
         self.data = seeded
         if !seeded.weekly.isEmpty || !seeded.session.isEmpty {
             persist(seeded)
@@ -73,11 +73,14 @@ public actor QuotaHistoryStore {
 
     @discardableResult
     public func record(snapshot: QuotaSnapshot) -> QuotaHistoryData {
+        record(weekly: snapshot.geminiWeekly, session: snapshot.geminiFiveHour, at: snapshot.fetchedAt)
+    }
+
+    public func record(weekly: QuotaBucket?, session: QuotaBucket?, at now: Date) -> QuotaHistoryData {
         var current = load()
         var changed = false
-        let now = snapshot.fetchedAt
 
-        if let weekly = snapshot.geminiWeekly {
+        if let weekly {
             let entry = QuotaHistoryEntry(
                 capturedAt: now,
                 resetsAt: weekly.resetTime,
@@ -89,7 +92,7 @@ public actor QuotaHistoryStore {
             }
         }
 
-        if let session = snapshot.geminiFiveHour {
+        if let session {
             let entry = QuotaHistoryEntry(
                 capturedAt: now,
                 resetsAt: session.resetTime,
@@ -114,14 +117,14 @@ public actor QuotaHistoryStore {
     private static func shouldAppend(_ entry: QuotaHistoryEntry, to list: [QuotaHistoryEntry]) -> Bool {
         guard let last = list.last else { return true }
         let dt = entry.capturedAt.timeIntervalSince(last.capturedAt)
-        if dt < 60 { return false }
+        guard dt >= 0 else { return false }
         let usedChanged = abs(entry.usedPercent - last.usedPercent) >= 0.05
         let resetChanged: Bool = switch (last.resetsAt, entry.resetsAt) {
         case let (a?, b?): abs(a.timeIntervalSince(b)) > 300
         case (nil, nil): false
         default: true
         }
-        return usedChanged || resetChanged || dt >= 15 * 60
+        return resetChanged || (dt >= 60 && usedChanged) || dt >= 15 * 60
     }
 
     private func persist(_ history: QuotaHistoryData) {

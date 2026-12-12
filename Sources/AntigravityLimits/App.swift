@@ -1,371 +1,311 @@
 import AntigravityCore
 import AppKit
 import ServiceManagement
+import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let statusPositionKey = "NSStatusItem Preferred Position Item-0"
 
     private var statusItem: NSStatusItem!
-    private var menu: NSMenu!
+    private let popover = NSPopover()
     private var forecastWindow: ForecastWindowController?
-
+    private let model = Dashboard()
     private let client = QuotaClient()
+    private let codex = CodexQuotaClient()
     private let historyStore = QuotaHistoryStore()
+    private let chatHistory = QuotaHistoryStore(
+        fileURL: QuotaHistoryStore.appSupportDir().appendingPathComponent("codex_history.json"), seedURL: nil)
+    private let codexScanner = CodexActivityScanner()
+    private var localCodexHistory = QuotaHistoryData()
+    private var liveCodexHistory = QuotaHistoryData()
+    private var localTask: Task<Void, Never>?
     private let usageScanner = LocalUsageScanner()
-    private let iconImage = MenuBarIcon.makeTemplateImage(size: 15)
-
-    private var snapshot: QuotaSnapshot?
-    private var insights: MenuInsights?
-    private var lastError: String?
-    private var isRefreshing = false
-    private var isIndexingUsage = false
-    private var isSigningIn = false
-    private var refreshTask: Task<Void, Never>?
     private var refreshTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
+    private var chatTask: Task<Void, Never>?
+    private var googleTask: Task<Void, Never>?
+    private var tokenTask: Task<Void, Never>?
+    private var analyticsTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-
-        // Seed far-right placement once before creating the status item; never overwrite a user's ⌘-drag.
         if UserDefaults.standard.object(forKey: Self.statusPositionKey) == nil {
             UserDefaults.standard.set(1.0, forKey: Self.statusPositionKey)
         }
-
-        menu = NSMenu()
-        menu.delegate = self
+        popover.behavior = .transient
+        popover.delegate = self
         createStatusItem()
-
-        updateStatusBarTitle()
         refresh(force: true)
-
-        // Coalesced 2-minute poll keeps CPU wakeups near zero.
+        if CommandLine.arguments.contains("--forecast") { openForecastWindow(provider: .codex, cost: true) }
+        if CommandLine.arguments.contains("--show-panel") { togglePanel() }
         let timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh(force: true)
-            }
+            Task { @MainActor in self?.refresh(force: true) }
         }
         timer.tolerance = 15
         refreshTimer = timer
-
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh(force: true)
-            }
+            Task { @MainActor in self?.refresh(force: true) }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag && !popover.isShown { togglePanel() }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
-        refreshTask?.cancel()
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-        }
+        [googleTask, chatTask, tokenTask, localTask, analyticsTask].forEach { $0?.cancel() }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
 
     private func createStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.menu = menu
-        if let button = statusItem.button {
-            button.image = iconImage
-            button.imagePosition = .imageLeading
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePanel)
+        updateStatusBarTitle()
+    }
+
+    @objc private func togglePanel() {
+        guard let button = statusItem.button else { return }
+        if popover.isShown { popover.performClose(nil); return }
+        model.loginEnabled = SMAppService.mainApp.status == .enabled
+        let height = min(720, (button.window?.screen?.visibleFrame.height ?? 800) - 48)
+        let view = TimelineView(.periodic(from: .now, by: 30)) { [weak self, model] time in
+            QuotaCardView(model: model, perform: { [weak self] in self?.perform($0) },
+                          now: time.date, heightLimit: height)
+        }
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
+        popover.contentViewController = host
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate()
+        popover.contentViewController?.view.window?.makeKey()
+        refresh(force: false)
+        if Date().timeIntervalSince(model.tokenCheck ?? .distantPast) > 900 { fetchTokens() }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
+        model.notice = nil
+    }
+
+    private func perform(_ action: MenuAction) {
+        switch action {
+        case .refresh:
+            refresh(force: true)
+            if model.dailyTokens != nil { fetchTokens() }
+        case .overview, .costs, .codex:
+            popover.performClose(nil)
+            openForecastWindow(provider: action == .codex ? .codex : .antigravity, cost: true)
+        case .moveRight:
+            popover.performClose(nil)
+            NSStatusBar.system.removeStatusItem(statusItem)
+            UserDefaults.standard.set(1.0, forKey: Self.statusPositionKey)
+            createStatusItem()
+        case .launchAtLogin:
+            do {
+                if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+                else { try SMAppService.mainApp.register() }
+                model.loginEnabled = SMAppService.mainApp.status == .enabled
+                model.notice = SMAppService.mainApp.status == .requiresApproval ?
+                    "Allow AntigravityLimits in System Settings → Login Items." : nil
+            } catch { model.notice = "Unable to change login settings." }
+        case .signIn: signIn()
+        case .quit: NSApp.terminate(nil)
+        case .settings: showSettings()
         }
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        rebuildMenu()
-        refresh(force: false)
+    private func showSettings() {
+        guard let view = popover.contentViewController?.view else { return }
+        let menu = NSMenu()
+        func item(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {
+            let entry = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+            entry.target = self
+            return entry
+        }
+        item("Open at login", #selector(toggleLogin)).state = model.loginEnabled ? .on : .off
+        _ = item("Move to far right", #selector(moveRight))
+        menu.addItem(.separator())
+        if let email = model.google.snapshot?.accountEmail { menu.addItem(withTitle: email, action: nil, keyEquivalent: "") }
+        _ = item(model.signingIn ? "Waiting for Google…" : "Sign in with Google…", #selector(signIn))
+        if let email = model.chat.snapshot?.accountEmail { menu.addItem(withTitle: "Codex · " + email, action: nil, keyEquivalent: "") }
+        menu.addItem(.separator())
+        _ = item("Quit AntigravityLimits", #selector(quit), key: "q")
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.width - menu.size.width - 12, y: view.isFlipped ? 42 : view.bounds.height - 42), in: view)
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        // Release the custom card view immediately so idle memory stays minimal.
-        menu.removeAllItems()
-    }
+    @objc private func toggleLogin() { perform(.launchAtLogin) }
+    @objc private func moveRight() { perform(.moveRight) }
+    @objc private func quit() { perform(.quit) }
 
-    private func rebuildMenu() {
-        menu.removeAllItems()
-
-        let cardItem = NSMenuItem()
-        cardItem.view = QuotaCardView(
-            snapshot: snapshot,
-            insights: insights,
-            errorMessage: lastError,
-            isRefreshing: isRefreshing
-        )
-        menu.addItem(cardItem)
-        menu.addItem(.separator())
-
-        let forecastItem = NSMenuItem(
-            title: "Usage & Forecast…",
-            action: #selector(openForecastOverview),
-            keyEquivalent: "u"
-        )
-        forecastItem.target = self
-        menu.addItem(forecastItem)
-
-        let dailyCostsItem = NSMenuItem(
-            title: "Daily Costs…",
-            action: #selector(openForecastDailyCosts),
-            keyEquivalent: "d"
-        )
-        dailyCostsItem.target = self
-        menu.addItem(dailyCostsItem)
-        menu.addItem(.separator())
-
-        let refreshItem = NSMenuItem(
-            title: isRefreshing ? "Refreshing…" : "Refresh Now",
-            action: #selector(refreshClicked),
-            keyEquivalent: "r"
-        )
-        refreshItem.target = self
-        refreshItem.isEnabled = !isRefreshing
-        menu.addItem(refreshItem)
-
-        let loginItem = NSMenuItem(
-            title: "Launch at Login",
-            action: #selector(toggleLaunchAtLogin),
-            keyEquivalent: ""
-        )
-        loginItem.target = self
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(loginItem)
-
-        // Holding ⌥ reveals "Move to Far Right" to re-seed rightmost menu bar placement.
-        let pinRightItem = NSMenuItem(
-            title: "Move to Far Right",
-            action: #selector(moveToFarRightClicked),
-            keyEquivalent: ""
-        )
-        pinRightItem.target = self
-        pinRightItem.isAlternate = true
-        pinRightItem.keyEquivalentModifierMask = [.option]
-        menu.addItem(pinRightItem)
-
-        let signInTitle = isSigningIn
-            ? "Waiting for Browser Sign-In…"
-            : (snapshot == nil ? "Sign in with Google…" : "Re-sign in with Google…")
-        let signInItem = NSMenuItem(
-            title: signInTitle,
-            action: #selector(signInClicked),
-            keyEquivalent: ""
-        )
-        signInItem.target = self
-        signInItem.isEnabled = !isSigningIn
-        menu.addItem(signInItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit AntigravityLimits",
-            action: #selector(quitClicked),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
+    private func fetchTokens() {
+        guard !model.loadingTokens else { return }
+        model.loadingTokens = true
+        tokenTask = Task {
+            defer { model.loadingTokens = false }
+            do {
+                model.dailyTokens = try await codex.fetchUsage()
+                model.tokenCheck = Date()
+            } catch {
+                model.dailyTokens = nil
+                model.tokenCheck = Date()
+            }
+        }
     }
 
     private func refresh(force: Bool) {
-        if !force, let fetched = snapshot?.fetchedAt, Date().timeIntervalSince(fetched) < 30 {
-            return
-        }
-        if isRefreshing { return }
-        isRefreshing = true
-        let isFirstUsageIndex = (insights == nil)
-        if isFirstUsageIndex { isIndexingUsage = true }
-
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.isRefreshing = false
-                self.isIndexingUsage = false
-                self.updateStatusBarTitle()
-            }
-
-            // 1. Live quota fetch + history record.
-            var fetchedSnap = self.snapshot
-            do {
-                let result = try await self.client.fetchSnapshot()
-                fetchedSnap = result
-                self.snapshot = result
-                self.lastError = result.geminiWeekly == nil
-                    ? "Gemini quota missing from API response (Antigravity client version may need updating)."
-                    : nil
-            } catch is CancellationError {
-                return
-            } catch {
-                self.lastError = error.localizedDescription
-            }
-
-            // Paint menu bar immediately with live quota before waiting for any cold SQLite scan.
-            self.updateStatusBarTitle()
-
-            // 2. Background utility refresh of history, incremental SQLite scanner, and insights.
-            let historyStore = self.historyStore
-            let scanner = self.usageScanner
-            let snapCopy = fetchedSnap
-            let shouldUpdateWindow = (self.forecastWindow != nil)
-
-            let computed = await Task.detached(priority: .utility) { () -> (MenuInsights, WindowModel?) in
-                let now = Date()
-                let pricing = PricingConfig.loadOrSeed()
-                let history: QuotaHistoryData
-                if let snapCopy {
-                    history = await historyStore.record(snapshot: snapCopy)
-                } else {
-                    history = await historyStore.load()
+        let now = Date()
+        updateStatusBarTitle()
+        if !model.chat.refreshing && (force || model.chat.needsRefresh(at: now)) {
+            updateCodexActivity()
+            model.chat.refreshing = true
+            chatTask = Task {
+                defer { model.chat.refreshing = false; updateStatusBarTitle() }
+                do {
+                    let result = try await codex.fetchSnapshot()
+                    let primary = result.groups.first?.buckets ?? []
+                    if model.chat.snapshot?.accountEmail != result.accountEmail {
+                        model.dailyTokens = nil
+                        model.tokenCheck = nil
+                    }
+                    model.chat.snapshot = result
+                    model.chat.error = nil
+                    liveCodexHistory = await chatHistory.record(
+                        weekly: primary.first { $0.windowKind == .weekly },
+                        session: primary.first { $0.windowKind == .fiveHour }, at: result.fetchedAt)
+                    model.chat.history = liveCodexHistory.including(localCodexHistory)
+                    model.projectChat()
+                } catch {
+                    model.chat.error = error.localizedDescription
                 }
-                let usage = await scanner.refresh(now: now)
-                let menuIns = AnalyticsEngine.buildMenuInsights(
-                    snapshot: snapCopy,
-                    history: history,
-                    usage: usage,
-                    pricing: pricing,
-                    isIndexing: false,
-                    now: now
-                )
-                let winModel: WindowModel? = shouldUpdateWindow
-                    ? AnalyticsEngine.buildWindowModel(
-                        snapshot: snapCopy,
-                        history: history,
-                        usage: usage,
-                        pricing: pricing,
-                        isIndexing: false,
-                        now: now
-                    )
-                    : nil
-                return (menuIns, winModel)
-            }.value
-
-            if Task.isCancelled { return }
-            self.insights = computed.0
-            if let winModel = computed.1 {
-                self.forecastWindow?.update(model: winModel)
             }
+        }
+        guard !model.google.refreshing, !model.signingIn, force || model.google.needsRefresh(at: now) else { return }
+        model.google.refreshing = true
+        googleTask = Task {
+            defer { model.google.refreshing = false; updateStatusBarTitle() }
+            do {
+                let result = try await client.fetchSnapshot()
+                model.google.snapshot = result
+                model.google.error = nil
+                model.google.history = await historyStore.record(snapshot: result)
+            } catch {
+                model.google.error = Self.googleMessage(error)
+                model.google.history = await historyStore.load()
+            }
+            updateAnalytics()
+        }
+    }
+
+    private static func googleMessage(_ error: Error) -> String {
+        switch error {
+        case QuotaError.notSignedIn, QuotaError.httpError(401, _): "Sign in to see your limits."
+        case QuotaError.oauthClientUnavailable: "Google sign-in needs OAuth client settings."
+        case QuotaError.loginFailed: "Google sign-in failed. Try again."
+        case QuotaError.tokenRefreshFailed: "Couldn’t renew Google sign-in."
+        case QuotaError.parseFailed: "Google returned no usable limits."
+        case QuotaError.httpError(let code, _): "Google couldn’t load limits (\(code))."
+        default: "Can’t reach Google. Try refreshing."
+        }
+    }
+
+    @objc private func signIn() {
+        guard !model.signingIn else { return }
+        model.signingIn = true
+        Task {
+            await googleTask?.value
+            do {
+                _ = try await client.signInInteractive { url in await MainActor.run { NSWorkspace.shared.open(url) } }
+                model.signingIn = false
+                model.google = Allowance()
+                model.insights = nil
+                refresh(force: true)
+            } catch {
+                model.signingIn = false
+                model.google.error = Self.googleMessage(error)
+                updateStatusBarTitle()
+            }
+        }
+    }
+
+    private func updateCodexActivity() {
+        guard localTask == nil else { return }
+        localTask = Task { [codexScanner] in
+            defer { localTask = nil }
+            let now = Date()
+            let (timeline, history, usage) = await Task.detached(priority: .utility) {
+                let result = await codexScanner.refresh(now: now)
+                let timeline = await ActivityTimeline(usage: result.usage, pricing: PricingConfig.loadOrSeed().forCodex(), now: now, fiveMinutes: codexScanner.fiveMinutes, codex: true)
+                return (timeline, result.history, result.usage)
+            }.value
+            model.chatActivity = timeline
+            localCodexHistory = history
+            model.chat.history = liveCodexHistory.including(history)
+            model.chatUsage = usage
+            model.projectChat()
+        }
+    }
+
+    private func updateAnalytics() {
+        analyticsTask?.cancel()
+        let snap = model.google.snapshot
+        analyticsTask = Task { [usageScanner, historyStore] in
+            let result = await Task.detached(priority: .utility) {
+                let now = Date()
+                let history = await historyStore.load()
+                let usage = await usageScanner.refresh(now: now)
+                let pricing = PricingConfig.loadOrSeed()
+                let insights = AnalyticsEngine.buildMenuInsights(snapshot: snap, history: history, usage: usage,
+                                                                pricing: pricing, isIndexing: false, now: now)
+                return (insights, ActivityTimeline(usage: usage, pricing: pricing, now: now))
+            }.value
+            guard !Task.isCancelled else { return }
+            model.insights = result.0
+            model.googleActivity = result.1
+            updateStatusBarTitle()
         }
     }
 
     private func updateStatusBarTitle() {
         guard let button = statusItem.button else { return }
-        let display = QuotaFormatter.menuBarDisplay(snapshot: snapshot, forecast: insights?.forecast)
-        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-
-        let title = NSMutableAttributedString(
-            string: " " + display.primaryText,
-            attributes: [.font: font]
-        )
-        if let suffix = display.warningSuffix {
-            title.append(NSAttributedString(
-                string: " · " + suffix,
-                attributes: [
-                    .font: font,
-                    .foregroundColor: NSColor.systemOrange,
-                ]
-            ))
+        let now = Date()
+        let gemini = model.google.snapshot?.geminiWeekly
+        let chat = model.chat.snapshot?.groups.first?.buckets.first { $0.windowKind == .weekly }
+        func reading(_ bucket: QuotaBucket?, _ source: Allowance) -> String {
+            guard !source.isStale(at: now) else { return "–" }
+            return bucket?.percentText(at: now) ?? "–"
         }
-        button.attributedTitle = title
-        button.setAccessibilityTitle(display.accessibilityText)
-    }
-
-    @objc private func openForecastOverview() {
-        openForecastWindow(initialTab: .overview)
-    }
-
-    @objc private func openForecastDailyCosts() {
-        openForecastWindow(initialTab: .dailyCosts)
-    }
-
-    private func openForecastWindow(initialTab: ForecastTab) {
-        if let existing = forecastWindow {
-            existing.selectTab(initialTab)
-            existing.showWindow(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            existing.window?.makeKeyAndOrderFront(nil)
-            return
+        let a = reading(gemini, model.google)
+        let b = reading(chat, model.chat)
+        let warning = model.google.isStale(at: now) || gemini?.expired(at: now) == true ? nil :
+            QuotaFormatter.menuBarDisplay(snapshot: model.google.snapshot, forecast: model.insights?.forecast).warningSuffix
+        button.image = MenuBarIcon.pair(google: a, chat: b)
+        button.imagePosition = .imageLeading
+        button.attributedTitle = NSAttributedString(string: warning.map { " \($0)" } ?? "",
+            attributes: [.foregroundColor: NSColor.systemOrange, .font: NSFont.menuBarFont(ofSize: 12)])
+        var summary = "Weekly remaining\nAntigravity \(a)\nChatGPT \(b)"
+        if let gemini, !model.google.isStale(at: now), let pace = QuotaPace.compute(for: gemini, now: now) {
+            summary += "\nGemini usage vs. even pace  \(pace.signedDeltaText)"
         }
+        button.toolTip = summary
+        button.setAccessibilityLabel(summary)
+    }
 
-        let controller = ForecastWindowController(initialTab: initialTab)
-        controller.onClose = { [weak self] in
-            self?.forecastWindow = nil
+    private func openForecastWindow(provider: UsageProvider, cost: Bool) {
+        if forecastWindow == nil {
+            let controller = ForecastWindowController(model: model) { [weak self] in self?.refresh(force: true) }
+            controller.onClose = { [weak self] in self?.forecastWindow = nil }
+            forecastWindow = controller
         }
-        forecastWindow = controller
-        controller.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        controller.window?.makeKeyAndOrderFront(nil)
-
-        let historyStore = self.historyStore
-        let scanner = self.usageScanner
-        let snapCopy = self.snapshot
-        Task.detached(priority: .userInitiated) {
-            let now = Date()
-            let pricing = PricingConfig.loadOrSeed()
-            let history = await historyStore.load()
-            let usage = await scanner.refresh(now: now)
-            let model = AnalyticsEngine.buildWindowModel(
-                snapshot: snapCopy,
-                history: history,
-                usage: usage,
-                pricing: pricing,
-                isIndexing: false,
-                now: now
-            )
-            await MainActor.run { [weak self] in
-                self?.insights = model.insights
-                self?.forecastWindow?.update(model: model)
-                self?.updateStatusBarTitle()
-            }
-        }
-    }
-
-    @objc private func refreshClicked() {
-        refresh(force: true)
-    }
-
-    @objc private func moveToFarRightClicked() {
-        // Removing clears macOS's cached position; re-seeding before recreation puts us back at the right edge.
-        NSStatusBar.system.removeStatusItem(statusItem)
-        UserDefaults.standard.set(1.0, forKey: Self.statusPositionKey)
-        createStatusItem()
-        updateStatusBarTitle()
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            lastError = "Launch at login failed: \(error.localizedDescription)"
-        }
-    }
-
-    @objc private func signInClicked() {
-        guard !isSigningIn else { return }
-        isSigningIn = true
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.isSigningIn = false }
-            do {
-                _ = try await self.client.signInInteractive { url in
-                    await MainActor.run { NSWorkspace.shared.open(url) }
-                }
-                self.lastError = nil
-                self.refresh(force: true)
-            } catch {
-                self.lastError = error.localizedDescription
-            }
-        }
-    }
-
-    @objc private func quitClicked() {
-        NSApp.terminate(nil)
+        forecastWindow?.selection.select(provider, cost: cost)
+        forecastWindow?.showWindow(nil)
+        NSApp.activate()
+        forecastWindow?.window?.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -395,15 +335,31 @@ struct AntigravityLimitsMain {
         let usageScanner = LocalUsageScanner()
         let pricing = PricingConfig.loadOrSeed()
 
+        let live = CommandLine.arguments.contains("--live")
         let sem = DispatchSemaphore(value: 0)
         final class LoadedBox: @unchecked Sendable {
             var history = QuotaHistoryData()
             var usage = UsageCacheSnapshot()
+            var google: QuotaSnapshot?
+            var chat: QuotaSnapshot?
+            var chatHistory = QuotaHistoryData()
+            var activity: ActivityTimeline?
+            var chatUsage = UsageCacheSnapshot()
         }
         let box = LoadedBox()
         Task.detached(priority: .userInitiated) {
             box.history = await historyStore.load()
             box.usage = await usageScanner.loadCached()
+            if live {
+                box.google = try? await QuotaClient().fetchSnapshot()
+                box.chat = try? await CodexQuotaClient().fetchSnapshot()
+                box.chatHistory = await QuotaHistoryStore(fileURL: QuotaHistoryStore.appSupportDir().appendingPathComponent("codex_history.json"), seedURL: nil).load()
+            }
+            let scanner = CodexActivityScanner()
+            let local = await scanner.refresh()
+            box.chatHistory = box.chatHistory.including(local.history)
+            box.chatUsage = local.usage
+            box.activity = await ActivityTimeline(usage: local.usage, pricing: pricing.forCodex(), now: Date(), fiveMinutes: scanner.fiveMinutes, codex: true)
             sem.signal()
         }
         sem.wait()
@@ -438,20 +394,24 @@ struct AntigravityLimitsMain {
                 accountEmail: nil
             )
 
-        let model = AnalyticsEngine.buildWindowModel(
-            snapshot: snapshot,
-            history: box.history,
-            usage: box.usage,
-            pricing: pricing,
-            isIndexing: false,
-            now: now
-        )
-
+        let dashboard = Dashboard()
+        dashboard.google.snapshot = box.google ?? snapshot
+        dashboard.google.history = box.history
+        dashboard.chat.snapshot = box.chat
+        dashboard.chat.history = box.chatHistory
+        dashboard.googleActivity = ActivityTimeline(usage: box.usage, pricing: pricing, now: now)
+        dashboard.chatActivity = box.activity
+        dashboard.chatUsage = box.chatUsage
+        dashboard.projectChat()
+        dashboard.insights = AnalyticsEngine.buildMenuInsights(snapshot: dashboard.google.snapshot, history: box.history, usage: box.usage, pricing: pricing, isIndexing: false, now: now)
         do {
-            let urls = try ForecastWindowController.renderPreviewPNGs(model: model, to: outputDir)
-            for u in urls {
-                print("RENDERED: \(u.path)")
+            if live {
+                guard box.google != nil, box.chat != nil else { throw CocoaError(.fileReadUnknown) }
+                try PanelPreviews.render(dashboard, to: outputDir, now: now)
+            } else {
+                try PanelPreviews.examples(to: outputDir, now: now)
             }
+            try PanelPreviews.renderForecast(dashboard, to: outputDir, now: now)
             exit(0)
         } catch {
             fputs("render-preview failed: \(error.localizedDescription)\n", stderr)

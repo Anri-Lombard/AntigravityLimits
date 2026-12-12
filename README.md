@@ -1,112 +1,89 @@
 # AntigravityLimits
 
-A minimal, zero-dependency macOS menu bar app for tracking Google Antigravity quotas, weekly run-out forecasts, and local API-equivalent token costs. It builds to a 1.0 MB native Swift binary using pure AppKit and CoreGraphics, stays around 20 MB of physical memory while idle, and drops its chart window from memory when closed.
+A native macOS menu bar app for Antigravity and ChatGPT. The two percentages beside the provider icons show how much of each weekly allowance remains. Click either icon to open the panel. The app runs without a Dock icon.
 
-Multi-provider menu bar trackers often bundle dozens of providers, browser cookie readers, WebKit views, and auto-updaters. AntigravityLimits replaces that stack with one narrow tool pinned to Gemini weekly quotas, paired with local SQLite cost accounting and interactive drill-down charts.
+<img src="docs/screenshots/menu-light.png" width="380" alt="Light panel with example readings"> <img src="docs/screenshots/menu-dark.png" width="380" alt="Dark panel with example readings">
 
-![Overview dashboard in Dark mode](docs/screenshots/overview-dark.png)
+## Reading the panel
 
-## Screenshots
+- Each ring shows the share remaining. The clock shows time until reset. Hover over a ring for the exact reset date and time.
+- The solid line tracks weekly allowance left. The dashed line shows an even pace. A new account starts with a dot. The line grows as the app records readings.
+- Expand **Models** for the other Antigravity limits and the models in each group. GPT models listed by Google use Antigravity limits. The separate ChatGPT section uses the signed-in Codex account.
+- Open **Forecast** under Antigravity (⌘U) or ChatGPT (⌘2). **API estimate today** (⌘D) opens the same window with costs selected.
+- Press ⌘R to refresh. The app also refreshes every two minutes and on wake. A failed refresh marks the saved reading and clears that provider's menu bar percentage. Expired windows show a dash until the provider confirms the next limit.
+- Use the ellipsis for account details, Google sign-in, launch at login, menu bar placement and quit.
 
-### Overview (Light mode)
+## Accounts
 
-![Overview dashboard in Light mode](docs/screenshots/overview-light.png)
+**Antigravity** uses the existing Google sign-in and quota summary. For first-time sign-in, launch with `ANTIGRAVITY_OAUTH_CLIENT_ID` and `ANTIGRAVITY_OAUTH_CLIENT_SECRET` configured. Choose **Sign in with Google**. The browser redirects to a temporary local listener.
 
-### Scrollable Daily Costs and Day Inspector
+**ChatGPT** uses [Codex app-server](https://learn.chatgpt.com/docs/app-server) and its current sign-in. Sign in with ChatGPT in Codex. The app checks for the Codex CLI in Homebrew, /usr/local/bin, Codex.app and ~/.local/bin. It requests account metadata and rate limits. The local activity scanner reads model names, token counters and rate-limit readings from the last 30 days of Codex session files, including archived sessions. It keeps these counters in memory. Live readings take priority over log readings from the same minute. The app never reads Codex credentials or browser cookies.
 
-Switch between per-model stacked bars and token cost components (uncached input, cache reads and writes, and output or reasoning). Clicking or stepping through any day updates the model table, 24-hour hourly spend profile, and prompt-cache savings underneath.
+The ChatGPT panel shows the windows your account reports. [OpenAI explains which features share an allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits). Instant chat is excluded. This panel does not count ordinary messages.
 
-![Daily Costs stacked by model in Light mode](docs/screenshots/daily-costs-light.png)
+## Forecast and activity
 
-![Daily Costs stacked by cost type in Dark mode](docs/screenshots/daily-costs-cost-type-dark.png)
+Click **Forecast** under either provider. Switch with ⌘1 for Antigravity or ⌘2 for ChatGPT. If the account has both limits, click **Weekly limit** to switch to the five-hour view.
 
-### Interactive Weekly Trajectory and Intraday Spend
+- The solid line shows readings. Dashes show what may happen if your pace continues. Hover for the time and percentage. Orange marks a possible run-out before reset.
+- **Even pace** is the percentage of the full allowance you can use each day or hour until reset. **Try a pace** previews a different rate. **Reset** clears your scenario without changing your account.
+- Hover over a bar to see usage by model. **Type** splits tokens into input, cached and output. Select a day to see hours. Codex also has a two-hour view in five-minute intervals. Longer ranges appear as history builds.
+- Both providers open in **Cost**. Switch to **Tokens** in the same chart. The dashed line on the bars marks the average per completed interval. Quiet periods count. The current interval, future intervals and periods missing prices are excluded from the cost average.
+- The magnifier switches between the full week and a closer view near reset or a possible early run-out. Hover over the forecast to see the estimated percentage left and its range at that time.
+- Press Esc to leave a scenario or day, then to close the window. ⌘R refreshes both accounts.
 
-Hovering either detail chart draws a live crosshair and floating HUD readout. The trajectory chart compares your current step curve against prior cycles, overnight dead hours between 23:00 and 06:00, linear pace, and an hour-weighted bootstrap forecast band from `p10` to `p90`.
+The percentage comes from the provider. Local token counts show activity on this Mac. They cannot tell you exactly how much of the account limit each model consumed. Activity may include multiple sign-ins on the same Mac and excludes work done elsewhere.
 
-![Weekly trajectory hover tooltip in Dark mode](docs/screenshots/trajectory-hover-dark.png)
+### Reading the range
 
-![Today vs usual hover tooltip and hourly rhythm in Light mode](docs/screenshots/today-vs-usual-hover-light.png)
+An early estimate can appear after 15 minutes. With six or more measured intervals of at least five minutes and three increases, **80% pace range** shows how the forecast varies across 1,000 resamples of those intervals. It assumes continued use. A short burst of work may suggest a much earlier run-out than a typical week.
 
-## How It Works
+Once the weekly forecast has at least three days of history covering 14 hours each, six hours in the current cycle and three increases, **80% range** shows the middle 80% of 2,000 simulated usage paths at each time. The model samples daily usage and accounts for busier hours. The range describes the simulations. It does not guarantee a particular outcome. The chart hides the band when there is too little variation or data. Manual pace scenarios draw a single line.
 
-### Menu bar and dropdown card
+### Cost estimates
 
-The status item always tracks the Gemini weekly pool (`74% -8%`). An orange run-out ETA appears beside it only when the central `p50` forecast projects hitting zero before the scheduled reset. On first launch, the app seeds `NSStatusItem Preferred Position Item-0 = 1.0` so macOS places it at the rightmost third-party slot beside Control Center and the Clock. User `⌘`-drags persist; holding `⌥` inside the menu reveals **Move to Far Right** to snap it back.
+**Cost** estimates the API value of local activity in rand. Your subscription bill is separate. Hover over the total for the USD equivalent and exchange rate. A ≥ symbol marks totals missing some prices. The model breakdown splits the priced amount.
 
-Clicking the icon draws a 300 pt pure-AppKit summary card and frees the view when the menu closes. The card displays a Gemini weekly bullet bar with an even-pace tick, a trajectory sparkline, the Gemini 5-hour bar, compact Claude and GPT live bars, and today's and this cycle's API-equivalent spend alongside an intraday vs-usual signal.
+Codex estimates use [OpenAI Standard text rates](https://developers.openai.com/api/docs/pricing) checked on 12 December 2026. The app counts uncached input, cached input and output separately. It applies long-context rates per request when input exceeds 272,000 tokens, including cached input. See [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) and [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra). Separate cache writes, tools, media and speed tiers are outside this estimate. Add or override a model prefix in `pricing.json` to change local prices. The app keeps your configured USD to ZAR conversion.
 
-### Interactive Usage and Forecast window (`⌘U`)
+Antigravity estimates cover up to 90 days. When a database is replaced, the scanner starts from the new file’s current position to avoid counting old rows twice. Some activity around that change can be missing.
 
-Clicking any chart card in **Overview**, or pressing `⌘1` through `⌘4`, opens a full-window view for **Overview**, **Trajectory**, **Today vs Usual**, or **Daily Costs**. Pressing `Esc` steps back to Overview from an expanded view, or closes the window from Overview.
+## Storage
 
-### Incremental local cost scanner
+Runtime files live in `~/Library/Application Support/AntigravityLimits/`.
 
-Every two minutes, the scanner checks `~/.gemini/antigravity/conversations/*.db` with `stat()` keyed on `db mtime`, `db size`, and `wal size`. For modified databases, it reads only new rows using `sqlite3_blob_open` and a seek-skip protobuf parser so large prompt blobs are never copied into memory. Half-hour token buckets are retained for 90 days in `usage_cache.json` (~100 KB), powering daily stacked model bars, prompt-cache savings estimates, and a regression of hourly Gemini spend against weekly quota deltas.
-
-## Footprint
-
-Measured on Apple Silicon (macOS 14+, 425 local conversation databases totaling 2.9 GB on disk).
-
-| Metric | Value |
+| File | Contents |
 |---|---|
-| Release app bundle | 1.0 MB |
-| External Swift packages | 0 (Foundation, AppKit, CoreGraphics, SQLite3, Network, ServiceManagement) |
-| Idle physical memory (`top`) | ~20 MB (window freed on close) |
-| Idle CPU | 0.0% (coalesced 2-minute poll with 15 s tolerance) |
-| Incremental DB refresh | ~5 to 15 ms |
+| `oauth_creds.json` | Google sign-in and project information, mode 0600 |
+| `quota_history.json` | Gemini weekly and five-hour readings |
+| `codex_history.json` | Separate ChatGPT weekly and five-hour readings, where available |
+| `pricing.json` | Editable rates per million tokens and the USD to ZAR exchange rate |
+| `usage_cache.json` | Antigravity half-hour token totals and last scanned database rows |
 
-## Build and Install
+Quota history is kept for 90 days. The local scanner opens Antigravity conversation databases read-only and extracts usage metadata. It skips unchanged files and reads only new rows in changed files.
 
-Requires macOS 14+ and an Xcode / Swift 6 toolchain.
+## Build and test
 
-```bash
-git clone https://github.com/Anri-Lombard/AntigravityLimits.git
-cd AntigravityLimits
-./build.sh
-open /Applications/AntigravityLimits.app
+Requires Apple silicon, macOS 14 or later and Swift 6. No external Swift packages.
+
+```sh
+rtk proxy ./script/build_and_run.sh --verify
+rtk proxy env CHECK_LIVE_LIMITS=1 swift test
 ```
 
-`build.sh` runs `swift test`, compiles an `arm64` release build, and installs the bundle to `/Applications/AntigravityLimits.app`. It signs with your local Apple Development certificate if one exists, or falls back to ad-hoc signing. Pass `BUNDLE_ID` or an alternate install path to customize the bundle.
+The first command tests, builds and runs a signed local copy in `dist/`. The second checks both signed-in accounts. Ordinary `swift test` skips the live check.
 
-```bash
-BUNDLE_ID=com.example.AntigravityLimits ./build.sh /Applications/AntigravityLimits.app
+To install, quit the running copy, then run the following commands.
+
+```sh
+rtk proxy ./build.sh
+rtk proxy open /Applications/AntigravityLimits.app
 ```
 
-## Authentication and Configuration
+The installer uses an available Apple Development identity or signs locally with an ad hoc signature. Pass an alternate destination ending in .app to `build.sh` to stage a copy.
 
-Runtime state lives in `~/Library/Application Support/AntigravityLimits/`.
-
-| File | Purpose |
-|---|---|
-| `oauth_creds.json` (`0600`) | Google OAuth tokens and project ID. For a fresh sign-in, launch with `ANTIGRAVITY_OAUTH_CLIENT_ID` and `ANTIGRAVITY_OAUTH_CLIENT_SECRET` set and click **Sign in with Google...** in the menu; a temporary loopback listener on `127.0.0.1` handles the callback. |
-| `pricing.json` | Public API list prices per million tokens and the `usdZar` exchange rate, seeded automatically on first launch. Edit this file to adjust model rates, add prefixes, or set `usdZar` to `1.0`. Unmatched models are excluded from totals (prefixed with `≥`) and listed with raw token counts. |
-| `quota_history.json` | 90-day append-only history of Gemini weekly and 5-hour snapshots. |
-| `usage_cache.json` | 90-day half-hour token bucket cache and per-database watermarks. |
-
-## Architecture
-
-| Path | Responsibility |
-|---|---|
-| `Sources/AntigravityCore/Models.swift` | Quota models, pace math, prefix-based `PricingConfig`, and compact formatters |
-| `Sources/AntigravityCore/QuotaClient.swift` | `0600` credential store, token refresh, `retrieveUserQuotaSummary` client, and loopback OAuth |
-| `Sources/AntigravityCore/QuotaHistoryStore.swift` | Persistent 90-day quota history with early-reset cycle segmentation |
-| `Sources/AntigravityCore/LocalUsageScanner.swift` | Read-only SQLite reader (immutable fallback for checkpointed WAL DBs) and seek-skip protobuf parser |
-| `Sources/AntigravityCore/AnalyticsEngine.swift` | Deterministic SplitMix64 bootstrap forecaster weighted by hour-of-day usage shares, intraday baseline, and quota value regression |
-| `Sources/AntigravityLimits/` | Pure AppKit and CoreGraphics UI (`App.swift`, `QuotaMenuView.swift`, `ForecastWindowController.swift`, `Charts.swift`, `ChartTheme.swift`, `MenuBarIcon.swift`) |
-
-Regenerate Light and Dark Retina previews from your local cache without opening a GUI window.
-
-```bash
-/Applications/AntigravityLimits.app/Contents/MacOS/AntigravityLimits --render-preview /tmp/previews
-```
-
-## Trade-offs and Limitations
-
-API-equivalent costs multiply local token counts by public list prices rather than reflecting Google subscription charges, and rates in `pricing.json` will drift when vendors reprice models. Antigravity weekly pools also reset early in some cycles; forecasts always project to the advertised `resetsAt` timestamp and surface prior early resets as context rather than guessing an early trigger.
-
-Live Claude and GPT bars appear in the dropdown, while trajectory history and forecasts track only the Gemini weekly pool. Finally, macOS reserves the far right of the menu bar for Control Center and the Clock, so third-party items sit immediately to their left.
+Use `--forecast` to open the ChatGPT view. Use `--render-preview <folder>` on the executable for sample panels and charts based on your local cache. Add `--live` to render current readings. Keep personal previews private.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The ChatGPT icon comes from [CodexBar](https://github.com/steipete/CodexBar) under its [MIT license](CodexBar-LICENSE.txt).

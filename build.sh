@@ -17,6 +17,7 @@ rm -rf "$STAGE"
 mkdir -p "${STAGE}/Contents/MacOS" "${STAGE}/Contents/Resources"
 
 cp "$BIN" "${STAGE}/Contents/MacOS/${APP_NAME}"
+cp "$ROOT/CodexBar-LICENSE.txt" "${STAGE}/Contents/Resources/"
 strip -x "${STAGE}/Contents/MacOS/${APP_NAME}" 2>/dev/null || true
 
 cat > "${STAGE}/Contents/Info.plist" <<PLIST
@@ -37,9 +38,11 @@ cat > "${STAGE}/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>3.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>4</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -59,6 +62,15 @@ else
 fi
 codesign --verify --deep --strict "$STAGE"
 
-rm -rf "$DEST_APP"
+if [[ "$DEST_APP" != *.app || "$DEST_APP" == "$STAGE" ]]; then
+  echo "Choose a destination ending in .app outside the staging directory." >&2
+  exit 1
+fi
+if [[ -e "$DEST_APP" ]]; then
+  existing_id="$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$DEST_APP/Contents/Info.plist")"
+  [[ "$existing_id" == "$BUNDLE_ID" ]] || { echo "Different app at destination" >&2; exit 1; }
+fi
+mkdir -p "$(dirname "$DEST_APP")"
 ditto "$STAGE" "$DEST_APP"
+codesign --verify --deep --strict "$DEST_APP"
 echo "Installed $DEST_APP ($(du -sh "$DEST_APP" | awk '{print $1}'))"

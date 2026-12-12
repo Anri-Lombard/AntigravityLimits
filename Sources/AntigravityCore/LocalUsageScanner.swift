@@ -42,6 +42,9 @@ public struct UsageCacheSnapshot: Codable, Sendable, Equatable {
         public var walSize: Int64
         public var lastGenIdx: Int32
         public var lastStepIdx: Int32
+        /// `nil` preserves compatibility with usage caches written before file identity tracking.
+        public var device: Int64?
+        public var inode: Int64?
     }
 
     /// Version bump invalidates incompatible cache formats.
@@ -123,19 +126,58 @@ public actor LocalUsageScanner {
             guard let st = Self.statFile(url.path) else { continue }
             let walSize = Self.statFile(url.path + "-wal")?.size ?? 0
 
-            if let existing = current.dbs[name],
-               existing.mtime == st.mtime,
-               existing.size == st.size,
-               existing.walSize == walSize
+            let prev = current.dbs[name]
+
+            if let prev,
+               prev.mtime == st.mtime,
+               prev.size == st.size,
+               prev.walSize == walSize,
+               !Self.needsWatermarkReseed(
+                   previous: prev,
+                   size: st.size,
+                   device: st.device,
+                   inode: st.inode
+               )
             {
+                // First observation after upgrading an old cache records its identity without rescanning.
+                if prev.device == nil || prev.inode == nil {
+                    current.dbs[name] = UsageCacheSnapshot.DBWatermark(
+                        mtime: prev.mtime,
+                        size: prev.size,
+                        walSize: prev.walSize,
+                        lastGenIdx: prev.lastGenIdx,
+                        lastStepIdx: prev.lastStepIdx,
+                        device: st.device,
+                        inode: st.inode
+                    )
+                    dirty = true
+                }
                 continue
             }
 
-            // If DB shrank (vacuumed/recreated), skip stale watermarks and rescan only if we reset cleanly;
-            // here we only append new indices when growing, or scan from -1 on first sight.
-            let prev = current.dbs[name]
-            let startGen: Int32 = (prev != nil && st.size >= prev!.size) ? prev!.lastGenIdx : -1
-            let startStep: Int32 = (prev != nil && st.size >= prev!.size) ? prev!.lastStepIdx : -1
+            // Aggregates do not retain a per-database contribution, so adding every row from an ambiguous
+            // replacement would double-count usage already present in the cache. Preserve existing history,
+            // seed the replacement's high-water marks, and collect only rows appended after this refresh.
+            // A same-identity shrink is usually VACUUM or checkpointing, where stable indices make an
+            // incremental scan above the previous watermark safe.
+            if let prev, Self.needsWatermarkReseed(previous: prev, size: st.size, device: st.device, inode: st.inode) {
+                if let markers = Self.databaseWatermarks(at: url) {
+                    current.dbs[name] = UsageCacheSnapshot.DBWatermark(
+                        mtime: st.mtime,
+                        size: st.size,
+                        walSize: walSize,
+                        lastGenIdx: markers.gen,
+                        lastStepIdx: markers.step,
+                        device: st.device,
+                        inode: st.inode
+                    )
+                    dirty = true
+                }
+                continue
+            }
+
+            let startGen: Int32 = prev?.lastGenIdx ?? -1
+            let startStep: Int32 = prev?.lastStepIdx ?? -1
 
             if let delta = Self.scanDatabase(
                 at: url,
@@ -157,7 +199,9 @@ public actor LocalUsageScanner {
                     size: st.size,
                     walSize: walSize,
                     lastGenIdx: max(startGen, delta.maxGenIdx),
-                    lastStepIdx: max(startStep, delta.maxStepIdx)
+                    lastStepIdx: max(startStep, delta.maxStepIdx),
+                    device: st.device,
+                    inode: st.inode
                 )
                 dirty = true
             }
@@ -194,12 +238,53 @@ public actor LocalUsageScanner {
     private struct FileStat {
         let mtime: Int64
         let size: Int64
+        let device: Int64
+        let inode: Int64
     }
 
     private static func statFile(_ path: String) -> FileStat? {
         var sb = stat()
         guard stat(path, &sb) == 0 else { return nil }
-        return FileStat(mtime: Int64(sb.st_mtimespec.tv_sec), size: Int64(sb.st_size))
+        return FileStat(
+            mtime: Int64(sb.st_mtimespec.tv_sec),
+            size: Int64(sb.st_size),
+            device: Int64(sb.st_dev),
+            inode: Int64(sb.st_ino)
+        )
+    }
+
+    /// Pure decision helper, kept internal for regression tests.
+    static func needsWatermarkReseed(
+        previous: UsageCacheSnapshot.DBWatermark,
+        size: Int64,
+        device: Int64,
+        inode: Int64
+    ) -> Bool {
+        guard let oldDevice = previous.device, let oldInode = previous.inode else { return size < previous.size }
+        return oldDevice != device || oldInode != inode
+    }
+
+    /// Gets the current high-water marks without reading or aggregating token rows.
+    private static func databaseWatermarks(at url: URL) -> (gen: Int32, step: Int32)? {
+        guard let db = openReadOnly(url) else { return nil }
+        defer { sqlite3_close(db) }
+
+        func maxIndex(in table: String) -> Int32? {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT MAX(idx) FROM \(table)", -1, &statement, nil) == SQLITE_OK else {
+                return nil
+            }
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW,
+                  sqlite3_column_type(statement, 0) != SQLITE_NULL
+            else { return -1 }
+            return sqlite3_column_int(statement, 0)
+        }
+
+        guard let gen = maxIndex(in: "gen_metadata"), let step = maxIndex(in: "steps") else {
+            return nil
+        }
+        return (gen, step)
     }
 
     private struct DBDelta {
