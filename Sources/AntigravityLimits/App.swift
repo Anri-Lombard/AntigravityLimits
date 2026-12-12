@@ -13,14 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = Dashboard()
     private let client = QuotaClient()
     private let codex = CodexQuotaClient()
-    private let historyStore = QuotaHistoryStore()
-    private let chatHistory = QuotaHistoryStore(
-        fileURL: QuotaHistoryStore.appSupportDir().appendingPathComponent("codex_history.json"), seedURL: nil)
+    // The preview reads the main app’s history without competing with its writer.
+    private var historyStore: QuotaHistoryStore { QuotaHistoryStore(seedURL: nil) }
+    private var chatHistory: QuotaHistoryStore { QuotaHistoryStore(
+        fileURL: QuotaHistoryStore.appSupportDir().appendingPathComponent("codex_history.json"), seedURL: nil) }
     private let codexScanner = CodexActivityScanner()
     private var localCodexHistory = QuotaHistoryData()
     private var liveCodexHistory = QuotaHistoryData()
     private var localTask: Task<Void, Never>?
-    private let usageScanner = LocalUsageScanner()
+    private var usageScanner: LocalUsageScanner { LocalUsageScanner() }
     private var refreshTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var chatTask: Task<Void, Never>?
@@ -33,12 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if UserDefaults.standard.object(forKey: Self.statusPositionKey) == nil {
             UserDefaults.standard.set(1.0, forKey: Self.statusPositionKey)
         }
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
         popover.delegate = self
         createStatusItem()
         refresh(force: true)
-        if CommandLine.arguments.contains("--forecast") { openForecastWindow(provider: .codex, cost: true) }
         if CommandLine.arguments.contains("--show-panel") { togglePanel() }
+        else { openForecastWindow(provider: .codex, cost: true) }
         let timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh(force: true) }
         }
@@ -52,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && !popover.isShown { togglePanel() }
+        if !flag && !popover.isShown { openForecastWindow(provider: .codex, cost: true) }
         return true
     }
 
@@ -76,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let height = min(720, (button.window?.screen?.visibleFrame.height ?? 800) - 48)
         let view = TimelineView(.periodic(from: .now, by: 30)) { [weak self, model] time in
             QuotaCardView(model: model, perform: { [weak self] in self?.perform($0) },
-                          now: time.date, heightLimit: height)
+                          now: time.date, heightLimit: height).environment(\.colorScheme, .dark)
         }
         let host = NSHostingController(rootView: view)
         host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
@@ -135,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = item(model.signingIn ? "Waiting for Google…" : "Sign in with Google…", #selector(signIn))
         if let email = model.chat.snapshot?.accountEmail { menu.addItem(withTitle: "Codex · " + email, action: nil, keyEquivalent: "") }
         menu.addItem(.separator())
-        _ = item("Quit AntigravityLimits", #selector(quit), key: "q")
+        _ = item("Quit Usage Depth", #selector(quit), key: "q")
         menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.width - menu.size.width - 12, y: view.isFlipped ? 42 : view.bounds.height - 42), in: view)
     }
 
@@ -168,16 +170,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 defer { model.chat.refreshing = false; updateStatusBarTitle() }
                 do {
                     let result = try await codex.fetchSnapshot()
-                    let primary = result.groups.first?.buckets ?? []
                     if model.chat.snapshot?.accountEmail != result.accountEmail {
                         model.dailyTokens = nil
                         model.tokenCheck = nil
                     }
                     model.chat.snapshot = result
                     model.chat.error = nil
-                    liveCodexHistory = await chatHistory.record(
-                        weekly: primary.first { $0.windowKind == .weekly },
-                        session: primary.first { $0.windowKind == .fiveHour }, at: result.fetchedAt)
+                    liveCodexHistory = await chatHistory.load()
                     model.chat.history = liveCodexHistory.including(localCodexHistory)
                     model.projectChat()
                 } catch {
@@ -193,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let result = try await client.fetchSnapshot()
                 model.google.snapshot = result
                 model.google.error = nil
-                model.google.history = await historyStore.record(snapshot: result)
+                model.google.history = await historyStore.load()
             } catch {
                 model.google.error = Self.googleMessage(error)
                 model.google.history = await historyStore.load()
@@ -258,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let result = await Task.detached(priority: .utility) {
                 let now = Date()
                 let history = await historyStore.load()
-                let usage = await usageScanner.refresh(now: now)
+                let usage = await usageScanner.loadCached()
                 let pricing = PricingConfig.loadOrSeed()
                 let insights = AnalyticsEngine.buildMenuInsights(snapshot: snap, history: history, usage: usage,
                                                                 pricing: pricing, isIndexing: false, now: now)
@@ -282,13 +281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let a = reading(gemini, model.google)
         let b = reading(chat, model.chat)
-        let warning = model.google.isStale(at: now) || gemini?.expired(at: now) == true ? nil :
-            QuotaFormatter.menuBarDisplay(snapshot: model.google.snapshot, forecast: model.insights?.forecast).warningSuffix
-        button.image = MenuBarIcon.pair(google: a, chat: b)
-        button.imagePosition = .imageLeading
-        button.attributedTitle = NSAttributedString(string: warning.map { " \($0)" } ?? "",
-            attributes: [.foregroundColor: NSColor.systemOrange, .font: NSFont.menuBarFont(ofSize: 12)])
-        var summary = "Weekly remaining\nAntigravity \(a)\nChatGPT \(b)"
+        button.image = NSImage(systemSymbolName: "cube.transparent", accessibilityDescription: "Usage Depth")
+        button.imagePosition = .imageOnly
+        var summary = "Usage Depth · Weekly remaining\nAntigravity \(a)\nChatGPT \(b)"
         if let gemini, !model.google.isStale(at: now), let pace = QuotaPace.compute(for: gemini, now: now) {
             summary += "\nGemini usage vs. even pace  \(pace.signedDeltaText)"
         }
@@ -314,6 +309,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 struct AntigravityLimitsMain {
     static func main() {
         let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--render-icon"), idx + 1 < args.count {
+            do { try PanelPreviews.iconSet(at: URL(fileURLWithPath: args[idx + 1])) }
+            catch { fputs("Icon rendering failed: \(error)\n", stderr); exit(1) }
+            return
+        }
         if let idx = args.firstIndex(of: "--render-preview"), idx + 1 < args.count {
             let outDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
             runRenderPreview(to: outDir)
@@ -412,6 +412,9 @@ struct AntigravityLimitsMain {
                 try PanelPreviews.examples(to: outputDir, now: now)
             }
             try PanelPreviews.renderForecast(dashboard, to: outputDir, now: now)
+            if live && CommandLine.arguments.contains("--tour") {
+                try PanelPreviews.tour(dashboard, to: outputDir, now: now)
+            }
             exit(0)
         } catch {
             fputs("render-preview failed: \(error.localizedDescription)\n", stderr)

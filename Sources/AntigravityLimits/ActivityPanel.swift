@@ -26,6 +26,15 @@ struct ActivityPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.inset, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay {
+            if palette.depth {
+                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [palette.tint.opacity(0.23), Color.white.opacity(0.05), Color.white.opacity(0.11)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .allowsHitTesting(false)
+            }
+        }
+        .shadow(color: .black.opacity(palette.depth ? 0.17 : 0), radius: 9, y: 6)
     }
 
     private func available(_ data: ActivityTimeline) -> [Period] {
@@ -236,9 +245,15 @@ private struct ActivityBars: View {
                     let h = height * (amounts[i] / maximum)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        RoundedRectangle(cornerRadius: min(4, width / 3))
-                            .fill(h == 0 ? palette.rule : palette.tint.opacity(selected ? 1 : (hover == nil ? 0.82 : 0.34)))
-                            .frame(width: width, height: max(h, 2))
+                        if palette.depth && h > 0 {
+                            GlassColumn(tint: palette.tint, highlighted: selected)
+                                .frame(width: width, height: max(h, 2))
+                                .opacity(hover == nil || selected ? 1 : 0.46)
+                        } else {
+                            RoundedRectangle(cornerRadius: min(4, width / 3))
+                                .fill(h == 0 ? palette.rule : palette.tint.opacity(selected ? 1 : (hover == nil ? 0.82 : 0.34)))
+                                .frame(width: width, height: max(h, 2))
+                        }
                     }
                     .frame(width: step, height: height)
                     .contentShape(Rectangle())
@@ -276,5 +291,32 @@ private struct ActivityBars: View {
 
     private func label(_ date: Date) -> String {
         hourly ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month(.abbreviated))
+    }
+}
+
+private struct GlassColumn: View {
+    let tint: Color
+    let highlighted: Bool
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let cap = min(w * 0.24, 6, h * 0.44)
+            let top = CGRect(x: 0, y: 0, width: w, height: cap)
+            var body = Path(ellipseIn: top.offsetBy(dx: 0, dy: h - cap))
+            body.addRect(CGRect(x: 0, y: cap * 0.5, width: w, height: h - cap))
+            context.fill(body, with: .linearGradient(Gradient(colors: [tint.opacity(0.91), tint.opacity(0.24)]),
+                                                     startPoint: .zero, endPoint: CGPoint(x: 0, y: h)))
+            context.fill(body, with: .linearGradient(Gradient(stops: [
+                .init(color: tint.opacity(0.38), location: 0),
+                .init(color: Color.white.opacity(0.29), location: 0.13),
+                .init(color: Color.white.opacity(0.08), location: 0.26),
+                .init(color: .clear, location: 0.44),
+                .init(color: Color.black.opacity(0.23), location: 0.87),
+                .init(color: tint.opacity(0.42), location: 1)
+            ]), startPoint: .zero, endPoint: CGPoint(x: w, y: 0)))
+            context.fill(Path(ellipseIn: top), with: .color(tint))
+            context.fill(Path(ellipseIn: top), with: .color(.white.opacity(highlighted ? 0.76 : 0.23)))
+        }
+        .shadow(color: tint.opacity(highlighted ? 0.36 : 0.08), radius: 5)
     }
 }

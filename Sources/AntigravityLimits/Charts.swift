@@ -18,6 +18,7 @@ struct AllowancePlot: View {
 
     let fullWeek: Bool
     var previewHover: CGFloat? = nil
+    var inspect: ((Double?) -> Void)? = nil
 
     static func focus(_ forecast: UsageProjection) -> ClosedRange<Double> {
         if forecast.elapsedFraction > 0.76 {
@@ -67,7 +68,7 @@ struct AllowancePlot: View {
                     .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(palette.rule))
                     .shadow(color: .black.opacity(0.13), radius: 9, y: 4)
                     .fixedSize()
-                    .offset(x: hover * width + (hover > 0.66 ? -163 : 16), y: value < 50 ? 4 : max(4, height - 78))
+                    .offset(x: hover * width + (hover > 0.54 ? -163 : 16), y: value < 50 ? 4 : max(4, height - 78))
                     .allowsHitTesting(false)
                 }
             }
@@ -76,6 +77,7 @@ struct AllowancePlot: View {
                 if case .active(let point) = phase, point.x <= width + 4 {
                     hover = min(1, max(0, (point.x - 4) / width))
                 } else { hover = nil }
+                inspect?(hover.map { fraction($0) })
             }
         }.accessibilityElement(children: .ignore)
             .accessibilityLabel("Remaining allowance over time. Solid line shows readings. Dashes show the estimate.")
@@ -112,7 +114,7 @@ struct AllowancePlot: View {
                  dash: amount == 0 ? [] : [3, 4])
             label("\(amount)%", CGPoint(x: width + 45, y: h), anchor: .trailing)
         }
-        let steps = domain < 1 ? (span * duration >= 86400 ? 4 : 6) : (weekly ? 7 : 5)
+        let steps = width < 490 ? (width < 375 ? 3 : 4) : (domain < 1 ? (span * duration >= 86400 ? 4 : 6) : (weekly ? 7 : 5))
         for i in 0...steps {
             let f = fraction(Double(i) / Double(steps))
             let date = start.addingTimeInterval(f * duration)

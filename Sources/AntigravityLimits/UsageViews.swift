@@ -5,25 +5,21 @@ struct GaugeReading: View {
     let bucket: QuotaBucket
     let color: Color
     let now: Date
-    private var ink: Color {
-        if bucket.expired(at: now) { return .secondary }
-        if bucket.remainingFraction == 0 { return .red }
-        if bucket.remainingFraction < 0.15 { return .orange }
-        return color
-    }
+    let violet: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 5) {
             ZStack {
-                Circle().stroke(.primary.opacity(0.09), lineWidth: 5)
-                if bucket.remainingFraction > 0 && !bucket.expired(at: now) {
-                    Circle().trim(from: 0, to: bucket.remainingFraction)
-                        .stroke(ink.gradient, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+                if !bucket.expired(at: now), let renderer = OrbitRenderer.shared,
+                   let image = renderer.thumbnail(level: bucket.remainingFraction, violet: violet) {
+                    Image(decorative: image, scale: 2).resizable().scaledToFit()
+                } else {
+                    Circle().stroke(color.opacity(0.35), lineWidth: 2).padding(5)
                 }
-                Text(bucket.percentText(at: now)).font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(bucket.remainingFraction == 0 ? Color.red : .primary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).padding(4)
-            }.frame(width: 52, height: 52).padding(3)
+                Text(bucket.percentText(at: now)).font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                    .shadow(color: .black, radius: 3).frame(width: 41)
+            }.frame(width: 76, height: 58)
             VStack(alignment: .leading, spacing: 4) {
                 Text(bucket.shortLabel).font(.system(size: 13, weight: .medium)).lineLimit(2)
                 if let reset = bucket.resetTime {

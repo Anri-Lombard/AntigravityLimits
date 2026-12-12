@@ -23,10 +23,11 @@ enum UsageProvider: String, CaseIterable, Identifiable {
 struct UsagePalette {
     let scheme: ColorScheme
     let provider: UsageProvider
+    var depth = false
     var tint: Color { provider.tint(scheme) }
     var dark: Bool { scheme == .dark }
-    var background: Color { dark ? Color(red: 0.105, green: 0.11, blue: 0.128) : .white }
-    var inset: Color { dark ? Color.white.opacity(0.042) : Color(red: 0.968, green: 0.971, blue: 0.98) }
+    var background: Color { depth ? Color(red: 0.043, green: 0.057, blue: 0.091) : dark ? Color(red: 0.105, green: 0.11, blue: 0.128) : .white }
+    var inset: Color { depth ? Color(red: 0.076, green: 0.094, blue: 0.137) : dark ? Color.white.opacity(0.042) : Color(red: 0.968, green: 0.971, blue: 0.98) }
     var secondary: Color { dark ? Color(white: 0.73) : Color(red: 0.36, green: 0.375, blue: 0.42) }
     var rule: Color { Color.primary.opacity(dark ? 0.13 : 0.09) }
     var warning: Color { dark ? Color(red: 1, green: 0.71, blue: 0.38) : Color(red: 0.74, green: 0.29, blue: 0.03) }
@@ -53,7 +54,7 @@ struct ChoiceStrip<Option: Hashable, Item: View>: View {
                         .background {
                             if chosen {
                                 RoundedRectangle(cornerRadius: roomy ? 9 : 7, style: .continuous)
-                                    .fill(palette.dark ? Color(white: 0.27) : .white)
+                                    .fill(palette.depth ? Color(red: 0.18, green: 0.21, blue: 0.27) : palette.dark ? Color(white: 0.27) : .white)
                                     .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
                             }
                         }

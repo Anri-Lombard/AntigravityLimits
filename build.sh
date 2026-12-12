@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="AntigravityLimits"
-BUNDLE_ID="${BUNDLE_ID:-com.anrilombard.AntigravityLimits}"
+APP_NAME="Usage Depth"
+BUNDLE_ID="${BUNDLE_ID:-com.anrilombard.UsageDepth}"
 DEST_APP="${1:-/Applications/${APP_NAME}.app}"
 
 cd "$ROOT"
@@ -11,12 +11,16 @@ swift test
 swift build -c release --arch arm64
 
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
-BIN="${BIN_DIR}/${APP_NAME}"
+BIN="${BIN_DIR}/AntigravityLimits"
 STAGE="${ROOT}/.build/${APP_NAME}.app"
 rm -rf "$STAGE"
 mkdir -p "${STAGE}/Contents/MacOS" "${STAGE}/Contents/Resources"
 
 cp "$BIN" "${STAGE}/Contents/MacOS/${APP_NAME}"
+ICONSET="$ROOT/.build/Depth.iconset"
+if "$BIN" --render-icon "$ICONSET"; then
+  iconutil -c icns "$ICONSET" -o "$STAGE/Contents/Resources/Depth.icns"
+fi
 cp "$ROOT/CodexBar-LICENSE.txt" "${STAGE}/Contents/Resources/"
 strip -x "${STAGE}/Contents/MacOS/${APP_NAME}" 2>/dev/null || true
 
@@ -31,16 +35,20 @@ cat > "${STAGE}/Contents/Info.plist" <<PLIST
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
+    <key>CFBundleIconFile</key>
+    <string>Depth</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleDisplayName</key>
+    <string>Usage Depth</string>
     <key>CFBundleName</key>
     <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.1.0</string>
+    <string>3.2.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>LSMinimumSystemVersion</key>

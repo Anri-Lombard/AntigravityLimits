@@ -41,7 +41,7 @@ struct QuotaCardView: View {
     let heightLimit: CGFloat
     @State private var showTokens = false
     @State private var showModels = false
-    @Environment(\.colorScheme) private var scheme
+    private let scheme = ColorScheme.dark
 
     private var refreshing: Bool { model.google.refreshing || model.chat.refreshing }
     private var indigo: Color { scheme == .dark ? Color(red: 0.62, green: 0.61, blue: 1) : Color(red: 0.34, green: 0.30, blue: 0.84) }
@@ -76,7 +76,7 @@ struct QuotaCardView: View {
         }
         .buttonStyle(.plain)
         .frame(width: 380)
-        .background(.background.opacity(0.68))
+        .background(Color(red: 0.043, green: 0.057, blue: 0.091))
     }
 
     private var cards: some View {
@@ -128,7 +128,7 @@ struct QuotaCardView: View {
                 let buckets = group.buckets.sorted { rank($0) < rank($1) }
                 HStack(spacing: 12) {
                     ForEach(Array(buckets.prefix(2))) { bucket in
-                        GaugeReading(bucket: bucket, color: accent, now: now)
+                        GaugeReading(bucket: bucket, color: accent, now: now, violet: google)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if buckets.count == 1, let reset = buckets.first?.resetTime, reset > now {

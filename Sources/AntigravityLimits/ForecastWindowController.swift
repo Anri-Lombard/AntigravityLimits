@@ -11,6 +11,8 @@ final class ForecastSelection {
     var focusedDay: Date?
     var fullWeek = false
     var previewHover: CGFloat?
+    var depth = true
+    var motion = true
 
     func select(_ provider: UsageProvider, cost: Bool? = nil) {
         self.provider = provider
@@ -28,10 +30,10 @@ final class ForecastWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
 
     init(model: Dashboard, refresh: @escaping () -> Void) {
-        let win = UsageWindow(contentRect: NSRect(x: 0, y: 0, width: 812, height: 654),
+        let win = UsageWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 702),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        win.title = "Usage forecast"
+        win.title = "Usage Depth"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.minSize = NSSize(width: 710, height: 600)
@@ -42,8 +44,8 @@ final class ForecastWindowController: NSWindowController, NSWindowDelegate {
         let host = NSHostingView(rootView: content.ignoresSafeArea())
         host.sizingOptions = []
         win.contentView = host
-        win.setFrameAutosaveName("UsageForecastSingle")
-        if !win.setFrameUsingName("UsageForecastSingle") { win.center() }
+        win.setFrameAutosaveName("UsageDepthPreview")
+        if !win.setFrameUsingName("UsageDepthPreview") { win.center() }
         super.init(window: win)
         win.delegate = self
         win.selection = selection
@@ -71,7 +73,9 @@ private final class UsageWindow: NSWindow {
             switch event.charactersIgnoringModifiers {
             case "1": selection?.select(.antigravity)
             case "2": selection?.select(.codex)
+            case "d": selection?.depth.toggle()
             case "r": refresh?()
+            case "q": NSApp.terminate(nil)
             case "w": performClose(nil)
             default: return super.performKeyEquivalent(with: event)
             }
@@ -88,7 +92,8 @@ struct ForecastScreen: View {
     let refresh: () -> Void
     @Environment(\.colorScheme) private var scheme
 
-    private var palette: UsagePalette { .init(scheme: scheme, provider: selection.provider) }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var palette: UsagePalette { .init(scheme: selection.depth ? .dark : scheme, provider: selection.provider, depth: selection.depth) }
     private var google: Bool { selection.provider == .antigravity }
     private var source: Allowance { google ? model.google : model.chat }
 
@@ -125,11 +130,16 @@ struct ForecastScreen: View {
         .background {
             ZStack {
                 palette.background
-                LinearGradient(colors: [palette.tint.opacity(palette.dark ? 0.07 : 0.038), .clear],
+                if selection.depth {
+                    RadialGradient(colors: [palette.tint.opacity(0.13), palette.tint.opacity(0.032), .clear],
+                                   center: UnitPoint(x: 0.17, y: 0.36), startRadius: 25, endRadius: 430)
+                }
+                LinearGradient(colors: [palette.tint.opacity(selection.depth ? 0 : (palette.dark ? 0.07 : 0.038)), .clear],
                                startPoint: .topLeading, endPoint: .center)
             }.ignoresSafeArea()
         }
         .tint(palette.tint)
+        .environment(\.colorScheme, palette.scheme)
     }
 
     private var header: some View {
@@ -138,12 +148,29 @@ struct ForecastScreen: View {
                 set: { selection.select($0) }), palette: palette, roomy: true) { provider in
                 HStack(spacing: 6) {
                     Image(nsImage: provider.icon).resizable().frame(width: 19, height: 19)
-                        .foregroundStyle(selection.provider == provider ? provider.tint(scheme) : palette.secondary)
+                        .foregroundStyle(selection.provider == provider ? provider.tint(palette.scheme) : palette.secondary)
                     Text(provider.rawValue)
                 }.help(provider == .codex ? "ChatGPT via Codex (⌘2)" : "Antigravity · Gemini (⌘1)")
             }
             HStack(spacing: 10) {
+                Button { selection.depth.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: selection.depth ? "cube.fill" : "chart.xyaxis.line")
+                        Text(selection.depth ? "3D" : "2D").fontWeight(.semibold)
+                    }
+                    .foregroundStyle(selection.depth ? palette.tint : palette.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.primary.opacity(0.065), in: Capsule())
+                }.buttonStyle(.plain).help("Switch between 3D and classic (⌘D)")
+                    .accessibilityLabel(selection.depth ? "Show classic chart" : "Show 3D chart")
+                    .padding(.leading, 90)
                 Spacer()
+                if selection.depth && !reduceMotion {
+                    Button { selection.motion.toggle() } label: {
+                        Image(systemName: selection.motion ? "pause.fill" : "play.fill").frame(width: 22, height: 24)
+                    }.buttonStyle(.plain).help(selection.motion ? "Pause motion" : "Resume motion")
+                        .accessibilityLabel(selection.motion ? "Pause motion" : "Resume motion")
+                }
                 if source.isStale(at: now) {
                     Label("Saved", systemImage: "exclamationmark.triangle").foregroundStyle(palette.warning)
                         .help(source.error ?? "Showing the last reading")
@@ -188,50 +215,162 @@ private struct ForecastHero: View {
     private var estimate: Double? { plan?.remaining ?? projection.remainingAtReset }
     private var early: Bool { projection.elapsedFraction < 0.1 && weekly }
 
+    @State private var inspected: Double?
+    @State private var playing = false
+    @State private var playhead: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var chartCursor: CGFloat? { playhead.map { CGFloat($0) } ?? selection.previewHover }
+
     var body: some View {
         VStack(spacing: 12) {
-            HStack(alignment: .center, spacing: 0) {
+            if selection.depth {
+                GeometryReader { geometry in
+                    HStack(spacing: 24) {
+                        VStack(spacing: 0) {
+                            OrbGauge(palette: palette, amount: displayed,
+                                     caption: previewCaption, motion: selection.motion && !stale)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .opacity(stale ? 0.55 : 1)
+                            HStack(spacing: 9) {
+                                limitLabel
+                                if !stale && !projection.projected.isEmpty {
+                                    Button {
+                                        if playing { stopPlayback() }
+                                        else { playing = true }
+                                    } label: {
+                                        Image(systemName: playing ? "stop.circle.fill" : "play.circle")
+                                            .font(.system(size: 18, weight: .medium))
+                                            .foregroundStyle(palette.tint)
+                                    }.buttonStyle(.plain)
+                                        .help(playing ? "Stop playback" : "Play the timeline")
+                                        .accessibilityLabel(playing ? "Stop playback" : "Play the timeline")
+                                }
+                            }
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(palette.secondary)
+                            .frame(height: 32)
+                        }
+                        .frame(width: geometry.size.width * 0.37)
+                        VStack(spacing: 19) {
+                            summary
+                            plot
+                        }.padding(.vertical, 6)
+                    }
+                }
+            } else {
+                summary
+                plot
+            }
+            controls.frame(height: 31)
+        }
+        .task(id: playing) {
+            guard playing else { return }
+            let scale = weekly && !selection.fullWeek && plan == nil ? AllowancePlot.focus(projection) : 0...1
+            let first = max(projection.observed.first?.x ?? 0, scale.lowerBound)
+            let start = (first - scale.lowerBound) / (scale.upperBound - scale.lowerBound)
+            let clock = ContinuousClock()
+            let begin = clock.now
+            while !Task.isCancelled, playing {
+                let dt = begin.duration(to: clock.now).components
+                let progress = min(1, (Double(dt.seconds) + Double(dt.attoseconds) / 1e18) / 12)
+                playhead = start + (1 - start) * progress
+                if progress >= 1 { break }
+                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 600 : 42)) } catch { return }
+            }
+            do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+            if !Task.isCancelled { stopPlayback() }
+        }
+        .onChange(of: selection.motion) { stopPlayback() }
+        .onChange(of: selection.plannedRate) { stopPlayback() }
+        .onChange(of: selection.provider) { stopPlayback(); inspected = nil }
+        .onChange(of: selection.session) { stopPlayback(); inspected = nil }
+        .onChange(of: selection.depth) { stopPlayback(); inspected = nil }
+        .onChange(of: selection.fullWeek) { stopPlayback(); inspected = nil }
+    }
+
+    private func stopPlayback() {
+        playing = false
+        playhead = nil
+    }
+
+    private var cursor: Double? {
+        if let inspected { return inspected }
+        if let x = chartCursor {
+            let scale = weekly && !selection.fullWeek && plan == nil ? AllowancePlot.focus(projection) : 0...1
+            return scale.lowerBound + x * (scale.upperBound - scale.lowerBound)
+        }
+        return nil
+    }
+
+    private var displayed: Double {
+        if let x = cursor {
+            let curve = x > projection.elapsedFraction ? (plan?.path ?? projection.projected) : projection.observed
+            if let y = UsageProjection.value(curve, at: x) { return y }
+        } else if let plan { return plan.remaining }
+        return bucket.remainingPercent
+    }
+
+    private var previewCaption: String {
+        if let x = cursor, let duration = bucket.windowKind.durationSeconds {
+            let date = reset.addingTimeInterval((x - 1) * duration)
+            let path = x > projection.elapsedFraction ? (plan?.path ?? projection.projected) : projection.observed
+            if UsageProjection.value(path, at: x) != nil {
+                return QuotaFormatter.shortDayTime(date, now: now)
+            }
+        }
+        return plan == nil ? "left now" : "at reset"
+    }
+
+    private var plot: some View {
+        AllowancePlot(palette: palette, projection: projection, bucket: bucket, scenario: plan,
+                      fullWeek: selection.fullWeek, previewHover: chartCursor,
+                      inspect: selection.depth ? { if $0 != nil { stopPlayback() }; inspected = $0 } : nil)
+            .opacity(stale ? 0.45 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, 4)
+    }
+
+    @ViewBuilder private var limitLabel: some View {
+        if hasSession {
+            Button {
+                selection.session.toggle()
+                selection.plannedRate = nil
+            } label: {
+                HStack(spacing: 5) {
+                    Text(weekly ? "Weekly limit" : "5-hour limit")
+                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold))
+                }.foregroundStyle(palette.tint)
+            }.buttonStyle(.plain).help(weekly ? "Switch to 5-hour limit" : "Switch to weekly limit")
+        } else { Text(weekly ? "Weekly limit" : bucket.shortLabel) }
+    }
+
+    private var summary: some View {
+        HStack(alignment: .center, spacing: 0) {
+            if !selection.depth {
                 VStack(alignment: .leading, spacing: 4) {
-                    if hasSession {
-                        Button {
-                            selection.session.toggle()
-                            selection.plannedRate = nil
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(weekly ? "Weekly limit" : "5-hour limit")
-                                Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold))
-                            }.foregroundStyle(palette.tint)
-                        }.buttonStyle(.plain).help(weekly ? "Switch to 5-hour limit" : "Switch to weekly limit")
-                    } else { Text(weekly ? "Weekly limit" : bucket.shortLabel) }
+                    limitLabel
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(bucket.percentText(at: now)).font(.system(size: 43, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color.primary).monospacedDigit()
                         Text("left").font(.system(size: 18, weight: .medium))
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                metric(title: "Resets in", value: QuotaFormatter.compactDuration(reset.timeIntervalSince(now)),
-                       note: Readout.clock(reset, week: weekly), ink: .primary)
-                if stale || bucket.remainingFraction <= 0 {
-                    metric(title: "Forecast", value: stale ? "Paused" : "Used up",
-                           note: stale ? "Refresh to update" : "Waiting for reset", ink: palette.secondary)
-                } else if let out {
-                    metric(title: plan == nil ? "May run out" : "Runs out", value: QuotaFormatter.shortDayTime(out, now: now),
-                           note: explanation, ink: palette.warning)
-                } else if let estimate {
-                    metric(title: "Left at reset", value: "≈ \(Int(estimate.rounded()))%", note: explanation, ink: palette.tint)
-                } else {
-                    metric(title: "Even pace", value: rateText(budget), note: "Early in the cycle", ink: palette.tint)
-                }
             }
-            .font(.system(size: 13, weight: .medium)).foregroundStyle(palette.secondary)
-            .padding(.horizontal, 5)
-            AllowancePlot(palette: palette, projection: projection, bucket: bucket, scenario: plan,
-                          fullWeek: selection.fullWeek, previewHover: selection.previewHover)
-                .opacity(stale ? 0.45 : 1)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, 4)
-            controls.frame(height: 31)
+            metric(title: "Resets in", value: QuotaFormatter.compactDuration(reset.timeIntervalSince(now)),
+                   note: Readout.clock(reset, week: weekly), ink: .primary)
+            if stale || bucket.remainingFraction <= 0 {
+                metric(title: "Forecast", value: stale ? "Paused" : "Used up",
+                       note: stale ? "Refresh to update" : "Waiting for reset", ink: palette.secondary)
+            } else if let out {
+                metric(title: plan == nil ? "May run out" : "Runs out", value: QuotaFormatter.shortDayTime(out, now: now),
+                       note: explanation, ink: palette.warning)
+            } else if let estimate {
+                metric(title: "Left at reset", value: "≈ \(Int(estimate.rounded()))%", note: explanation, ink: palette.tint)
+            } else {
+                metric(title: "Even pace", value: rateText(budget), note: "Early in the cycle", ink: palette.tint)
+            }
         }
+        .font(.system(size: 13, weight: .medium)).foregroundStyle(palette.secondary)
+        .padding(.horizontal, 5)
     }
 
     private var explanation: String {
@@ -253,11 +392,13 @@ private struct ForecastHero: View {
     }
 
     private func metric(title: String, value: String, note: String, ink: Color) -> some View {
-        HStack(spacing: 23) {
-            Rectangle().fill(palette.rule).frame(width: 1, height: 49)
+        HStack(spacing: selection.depth ? 16 : 23) {
+            if !selection.depth || title != "Resets in" {
+                Rectangle().fill(palette.rule).frame(width: 1, height: 49)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Text(value).font(.system(size: 23, weight: .semibold, design: .rounded))
+                Text(value).font(.system(size: selection.depth ? 27 : 23, weight: .semibold, design: .rounded))
                     .monospacedDigit().foregroundStyle(ink)
                 Text(note).font(.system(size: 12))
             }.lineLimit(1).minimumScaleFactor(0.82)
