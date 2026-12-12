@@ -29,12 +29,12 @@ struct ActivityPanel: View {
         .overlay {
             if palette.depth {
                 RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [palette.tint.opacity(0.23), Color.white.opacity(0.05), Color.white.opacity(0.11)],
+                    .strokeBorder(LinearGradient(colors: [palette.tint.opacity(0.23), Color.primary.opacity(0.05), Color.primary.opacity(0.11)],
                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
                     .allowsHitTesting(false)
             }
         }
-        .shadow(color: .black.opacity(palette.depth ? 0.17 : 0), radius: 9, y: 6)
+        .shadow(color: .black.opacity(palette.depth ? (palette.dark ? 0.17 : 0.055) : 0), radius: 9, y: 6)
     }
 
     private func available(_ data: ActivityTimeline) -> [Period] {

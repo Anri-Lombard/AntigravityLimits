@@ -5,7 +5,8 @@ import SwiftUI
 enum PanelPreviews {
     static func render(_ model: Dashboard, to directory: URL, now: Date, name: String = "menu") throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for scheme in [ColorScheme.dark] {
+        for scheme in [ColorScheme.light, .dark] {
+            model.appearance = scheme == .dark ? .dark : .light
             let view = QuotaCardView(model: model, perform: { _ in }, now: now, heightLimit: 720)
                 .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.94))
                 .environment(\.colorScheme, scheme)
@@ -53,7 +54,8 @@ enum PanelPreviews {
 extension PanelPreviews {
     static func renderForecast(_ model: Dashboard, to directory: URL, now: Date) throws {
         for provider in UsageProvider.allCases {
-            for scheme in [ColorScheme.dark] {
+            for scheme in [ColorScheme.light, .dark] {
+                model.appearance = scheme == .dark ? .dark : .light
                 for mode in ["", "-plan", "-range", "-classic"] {
                     let compact = mode == "-plan"
                     let selection = ForecastSelection()

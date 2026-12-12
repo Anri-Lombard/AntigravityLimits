@@ -18,10 +18,10 @@ final class OrbitRenderer {
     private let pipeline: MTLRenderPipelineState
 
     private var thumbnails = [Int: CGImage]()
-    func thumbnail(level: Double, violet: Bool) -> CGImage? {
-        let key = Int((level * 100).rounded()) + (violet ? 101 : 0)
+    func thumbnail(level: Double, violet: Bool, light: Bool) -> CGImage? {
+        let key = Int((level * 100).rounded()) + (violet ? 101 : 0) + (light ? 202 : 0)
         if let cached = thumbnails[key] { return cached }
-        let frame = OrbitFrame(level: level, violet: violet, light: false, time: 0.42)
+        let frame = OrbitFrame(level: level, violet: violet, light: light, time: 0.42)
         let rendered = image(frame, width: 152, height: 116)
         if thumbnails.count >= 16 { thumbnails.removeAll() }
         thumbnails[key] = rendered

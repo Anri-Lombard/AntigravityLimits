@@ -79,6 +79,12 @@ enum OrbitShader {
             air+=rim*(.12+.28*saturate(-n.x))*gauss(d-.91,.087);
             air+=.28*ice*pow(saturate(dot(n,light)),7.);
             air+=.12*ice*gauss(length(exitPoint.xy-float2(.06,-.58)),.18);
+            // In daylight, clear glass picks up the pale surroundings and a tinted rim.
+            float3 pearl=mix(float3(.73,.95,.99),float3(.85,.85,1.),purple);
+            float3 ink=mix(float3(.015,.36,.47),float3(.24,.16,.63),purple);
+            float3 porcelain=mix(pearl,float3(.995,.998,1.),.36+.37*p.y);
+            porcelain-=gauss(d-.91,.105)*(.21-.12*p.y)*(1.-ink);
+            air=mix(air,porcelain,day);
             float3 color=air;
 
             // A gently moving surface clipped by the inner sphere. The wave amplitude
@@ -111,10 +117,18 @@ enum OrbitShader {
                 water+=ice*(caustic+.21*gauss(height,.18)+.12*gauss(d-.76,.16));
                 water*=.62+.32*smoothstep(.3,.9,d)+.28*saturate(-inner.y);
                 water+=ice*(.45*gauss(radius-.93,.05)+.27*gauss(radius-.83,.10))*smoothstep(.15,-.88,inner.y);
+                float3 pigment=mix(float3(.06,.76,.74),float3(.45,.38,.97),purple);
+                float3 daylight=mix(pigment,pearl,.29+.20*inner.y+.20*front);
+                daylight+=.36*caustic+.13*gauss(height,.15);
+                daylight-=.28*(1.-ink)*gauss(radius-.92,.095);
+                daylight+=.12*gauss(radius-.79,.08);
+                water=mix(water,daylight,day);
                 float top=smoothstep(-aa,aa,inner.y-low);
                 float3 surface=mix(accent,ice,.68+.23*cos(inner.x*6.+.87*t));
                 surface+=.20*sin(31.*(inner.y-crest)+sin(7.*inner.x+t));
+                surface=mix(surface,mix(pearl,pigment,.25+.18*cos(inner.x*7.+t)),day);
                 water=mix(water,surface,top*.86);
+                water=mix(water,ink,day*.65*gauss(inner.y-high,.013+aa));
                 water+=.75*float3(.74,1.,1.)*gauss(inner.y-low,.009+aa);
                 water+=ice*.52*gauss(inner.y-high,.009+aa);
                 // Small drifting particles at different depths in the liquid.
@@ -142,6 +156,11 @@ enum OrbitShader {
             color+=.54*gauss(d-.928,.023)*gauss(p.y-.28,.36)*smoothstep(.3,.93,p.x);
             color+=.98*pow(saturate(dot(n,normalize(light+float3(0,0,1)))),110.);
             color*=1.-.21*gauss(d,.55);
+            if(day>0.) {
+                color=mix(color,ink,.42*gauss(d-.966,.016));
+                color=mix(color,ink,.75*smoothstep(.988,1.,d));
+                color=mix(color,pearl,.30*gauss(d,.58));
+            }
             pixel=mix(pixel,float4(color,1),1.-smoothstep(1.-aa,1.+aa,d));
         }
 
@@ -156,9 +175,9 @@ enum OrbitShader {
             float lightness=.38+.46*lobe+.08*sin(6.*angle+.5*t);
             float strength=saturate(ring*(.80+.24*lobe)+.5*tick+band*(.085+.11*lobe));
             float3 rail=mix(mix(rim,ice,lightness),float3(1.),.14+.40*lobe);
-            rail=mix(rail,accent*.85,day*step(1.,d)*.76);
+            rail=mix(rail,accent*.58,day*.83);
             pixel=mix(pixel,float4(rail,1.),strength);
-            pixel.rgb+=.15*ice*gauss(ringRadius-1.39,.04)*lobe;
+            pixel.rgb+=.15*(1.-day)*ice*gauss(ringRadius-1.39,.04)*lobe;
         }
 
         for(int i=0;i<3;i++) {

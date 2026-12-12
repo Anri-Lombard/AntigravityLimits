@@ -25,7 +25,7 @@ struct OrbGauge: View {
             let diameter = min(geo.size.width / 1.62, geo.size.height / 1.18)
             let moving = motion && !reduceMotion
             let scene = OrbitFrame(level: amount / 100, violet: palette.provider == .antigravity,
-                                   light: false, yaw: rotation + tilt.width + drag.width / 54,
+                                   light: !palette.dark, yaw: rotation + tilt.width + drag.width / 54,
                                    pitch: min(1, max(-1, tilt.height - drag.height / 110)), time: previewTime)
             ZStack {
                 if OrbitRenderer.shared == nil {
@@ -44,10 +44,10 @@ struct OrbGauge: View {
                     Text(caption).font(.system(size: min(14, diameter * 0.077), weight: .medium))
                         .lineLimit(1).minimumScaleFactor(0.82)
                 }
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 5, y: 1)
+                .foregroundStyle(palette.dark ? Color.white : Color(red: 0.04, green: 0.09, blue: 0.18))
+                .shadow(color: palette.dark ? .black.opacity(0.8) : .white.opacity(0.95), radius: 5, y: 1)
                 .frame(width: diameter * 0.80, height: diameter * 0.68)
-                .background(RadialGradient(colors: [.black.opacity(0.44), .clear],
+                .background(RadialGradient(colors: [palette.dark ? .black.opacity(0.44) : .white.opacity(0.58), .clear],
                                            center: .center, startRadius: 0, endRadius: diameter * 0.36))
             }
             .frame(width: geo.size.width, height: geo.size.height)

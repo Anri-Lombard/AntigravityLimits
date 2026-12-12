@@ -1,18 +1,26 @@
-# Usage Depth
+# AntigravityLimits
 
-An experimental 3D version of AntigravityLimits for macOS. It runs alongside the regular app with its own cube icon and opens the ChatGPT forecast at launch. Keep AntigravityLimits running to collect history and refresh the Antigravity activity cache. Both apps use the same local sign-ins and pricing. Usage Depth reads the saved history and fetches current quotas independently.
+Track Antigravity and ChatGPT Codex limits in the macOS menu bar. Open either forecast to see how much time you have left, explore a different pace, or compare estimated cost and token use.
+
+<img src="docs/screenshots/menu-light.png" width="360" alt="Light menu with example limits"> <img src="docs/screenshots/menu-dark.png" width="360" alt="Dark menu with example limits">
+
+## Appearance
+
+Choose the sun for **Light**, the half-filled circle for **Follow macOS**, or the moon for **Dark**. The app follows macOS by default. A change in the menu or forecast applies to both and stays in effect after you quit.
+
+## Exploring the forecast
 
 - Drag the glass sphere to turn the rings. Liquid height shows the remaining percentage. The small satellites are decorative.
 - Move across the graph to inspect a reading or an estimate. The sphere follows the cursor. Press play under it to run through the visible timeline in 12 seconds.
 - **Try a pace** adjusts a scenario. The sphere shows the amount left at reset.
 - Press pause to stop ambient motion. The app honours Reduce Motion and stops continuous drawing while the window is hidden.
-- Click **3D** or press ⌘D in the window to compare the classic chart. Press ⌘Q to quit the preview.
+- Click **3D** or press ⌘D in the window to compare the classic chart. Press ⌘Q to quit AntigravityLimits.
 
 The Metal renderer computes the glass, liquid, lights and orbital paths on the GPU. If Metal is unavailable, a simple circular gauge shows the percentage.
 
 ## Reading the panel
 
-- Each sphere shows the share remaining. The clock shows time until reset. Hover over a ring for the exact reset date and time.
+- Each sphere shows the share remaining. The clock shows time until reset. Hover over a sphere for the exact reset date and time.
 - The solid line tracks weekly allowance left. The dashed line shows an even pace. A new account starts with a dot. The line grows as the app records readings.
 - Expand **Models** for the other Antigravity limits and the models in each group. GPT models listed by Google use Antigravity limits. The separate ChatGPT section uses the signed-in Codex account.
 - Open **Forecast** under Antigravity (⌘U) or ChatGPT (⌘2). **API estimate today** (⌘D) opens the same window with costs selected.
@@ -79,11 +87,11 @@ rtk proxy env CHECK_LIVE_LIMITS=1 swift test
 
 The first command tests, builds and runs a signed local copy in `dist/`. The second checks both signed-in accounts. Ordinary `swift test` skips the live check.
 
-To install this branch, close any previous copy of Usage Depth, then run the following commands.
+Quit any running copies of AntigravityLimits and Usage Depth before installing. AntigravityLimits now includes the 3D forecast and records usage history itself.
 
 ```sh
 rtk proxy ./build.sh
-rtk proxy open "/Applications/Usage Depth.app"
+rtk proxy open "/Applications/AntigravityLimits.app"
 ```
 
 The installer uses an available Apple Development identity or signs locally with an ad hoc signature. Pass an alternate destination ending in .app to `build.sh` to stage a copy.

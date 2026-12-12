@@ -87,7 +87,7 @@ public actor CodexQuotaClient {
                 pending.append(contentsOf: bytes.prefix(length))
             }
         }
-        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"AntigravityLimits","version":"3.1"}}}"#)
+        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"AntigravityLimits","version":"3.2"}}}"#)
         _ = try receive(1)
         try send(#"{"method":"initialized","params":{}}"#)
         if usage {

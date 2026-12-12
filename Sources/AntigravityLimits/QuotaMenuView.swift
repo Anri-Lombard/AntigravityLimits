@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class Dashboard {
+    var appearance = AppAppearance.saved
     var google = Allowance()
     var chat = Allowance()
     var insights: MenuInsights?
@@ -41,7 +42,7 @@ struct QuotaCardView: View {
     let heightLimit: CGFloat
     @State private var showTokens = false
     @State private var showModels = false
-    private let scheme = ColorScheme.dark
+    @Environment(\.colorScheme) private var scheme
 
     private var refreshing: Bool { model.google.refreshing || model.chat.refreshing }
     private var indigo: Color { scheme == .dark ? Color(red: 0.62, green: 0.61, blue: 1) : Color(red: 0.34, green: 0.30, blue: 0.84) }
@@ -52,8 +53,9 @@ struct QuotaCardView: View {
             HStack(spacing: 10) {
                 Text("Remaining").font(.system(size: 18, weight: .semibold))
                 Spacer()
+                AppearanceControl(model: model)
                 if let date = [model.google.snapshot, model.chat.snapshot].compactMap({ $0?.fetchedAt }).min() {
-                    Text(age(date)).foregroundStyle(.secondary).font(.callout)
+                    Text(age(date)).foregroundStyle(.secondary).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 Button { perform(.refresh) } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
@@ -76,7 +78,7 @@ struct QuotaCardView: View {
         }
         .buttonStyle(.plain)
         .frame(width: 380)
-        .background(Color(red: 0.043, green: 0.057, blue: 0.091))
+        .background(UsagePalette(scheme: scheme, provider: .antigravity, depth: true).background)
     }
 
     private var cards: some View {

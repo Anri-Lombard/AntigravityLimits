@@ -93,7 +93,7 @@ struct ForecastScreen: View {
     @Environment(\.colorScheme) private var scheme
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var palette: UsagePalette { .init(scheme: selection.depth ? .dark : scheme, provider: selection.provider, depth: selection.depth) }
+    private var palette: UsagePalette { .init(scheme: scheme, provider: selection.provider, depth: selection.depth) }
     private var google: Bool { selection.provider == .antigravity }
     private var source: Allowance { google ? model.google : model.chat }
 
@@ -139,7 +139,6 @@ struct ForecastScreen: View {
             }.ignoresSafeArea()
         }
         .tint(palette.tint)
-        .environment(\.colorScheme, palette.scheme)
     }
 
     private var header: some View {
@@ -165,6 +164,7 @@ struct ForecastScreen: View {
                     .accessibilityLabel(selection.depth ? "Show classic chart" : "Show 3D chart")
                     .padding(.leading, 90)
                 Spacer()
+                AppearanceControl(model: model)
                 if selection.depth && !reduceMotion {
                     Button { selection.motion.toggle() } label: {
                         Image(systemName: selection.motion ? "pause.fill" : "play.fill").frame(width: 22, height: 24)
@@ -175,7 +175,7 @@ struct ForecastScreen: View {
                     Label("Saved", systemImage: "exclamationmark.triangle").foregroundStyle(palette.warning)
                         .help(source.error ?? "Showing the last reading")
                 } else if let updated = source.snapshot?.fetchedAt {
-                    Text(updated.formatted(date: .omitted, time: .shortened))
+                    Text(updated.formatted(date: .omitted, time: .shortened)).lineLimit(1).minimumScaleFactor(0.85)
                         .foregroundStyle(palette.secondary).help("Last updated \(updated.formatted())")
                 }
                 Button(action: refresh) {

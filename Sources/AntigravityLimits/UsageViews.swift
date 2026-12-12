@@ -6,19 +6,20 @@ struct GaugeReading: View {
     let color: Color
     let now: Date
     let violet: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 5) {
             ZStack {
                 if !bucket.expired(at: now), let renderer = OrbitRenderer.shared,
-                   let image = renderer.thumbnail(level: bucket.remainingFraction, violet: violet) {
+                   let image = renderer.thumbnail(level: bucket.remainingFraction, violet: violet, light: scheme == .light) {
                     Image(decorative: image, scale: 2).resizable().scaledToFit()
                 } else {
                     Circle().stroke(color.opacity(0.35), lineWidth: 2).padding(5)
                 }
                 Text(bucket.percentText(at: now)).font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                    .shadow(color: .black, radius: 3).frame(width: 41)
+                    .foregroundStyle(scheme == .dark ? Color.white : Color(red: 0.04, green: 0.09, blue: 0.18)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                    .shadow(color: scheme == .dark ? .black : .white, radius: 3).frame(width: 41)
             }.frame(width: 76, height: 58)
             VStack(alignment: .leading, spacing: 4) {
                 Text(bucket.shortLabel).font(.system(size: 13, weight: .medium)).lineLimit(2)

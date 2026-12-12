@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="Usage Depth"
-BUNDLE_ID="${BUNDLE_ID:-com.anrilombard.UsageDepth}"
+APP_NAME="AntigravityLimits"
+BUNDLE_ID="${BUNDLE_ID:-com.anrilombard.AntigravityLimits}"
 DEST_APP="${1:-/Applications/${APP_NAME}.app}"
 
 cd "$ROOT"
@@ -11,7 +11,7 @@ swift test
 swift build -c release --arch arm64
 
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
-BIN="${BIN_DIR}/AntigravityLimits"
+BIN="${BIN_DIR}/${APP_NAME}"
 STAGE="${ROOT}/.build/${APP_NAME}.app"
 rm -rf "$STAGE"
 mkdir -p "${STAGE}/Contents/MacOS" "${STAGE}/Contents/Resources"
@@ -39,8 +39,6 @@ cat > "${STAGE}/Contents/Info.plist" <<PLIST
     <string>Depth</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
-    <key>CFBundleDisplayName</key>
-    <string>Usage Depth</string>
     <key>CFBundleName</key>
     <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
@@ -48,7 +46,7 @@ cat > "${STAGE}/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>3.2.0</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>LSMinimumSystemVersion</key>
