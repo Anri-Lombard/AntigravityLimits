@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "AntigravityLimits",
+    name: "Limits",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "AntigravityLimits", targets: ["AntigravityLimits"]),
+        .executable(name: "Limits", targets: ["Limits"]),
     ],
     targets: [
         .target(
@@ -13,7 +13,7 @@ let package = Package(
             path: "Sources/AntigravityCore"
         ),
         .executableTarget(
-            name: "AntigravityLimits",
+            name: "Limits",
             dependencies: ["AntigravityCore"],
             path: "Sources/AntigravityLimits"
         ),

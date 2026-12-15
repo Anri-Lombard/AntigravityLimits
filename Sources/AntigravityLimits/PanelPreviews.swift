@@ -21,6 +21,7 @@ enum PanelPreviews {
 
     static func examples(to directory: URL, now: Date) throws {
         let model = Dashboard()
+        model.mode = .both
         func reading(_ chat: Bool, _ left: Double, _ session: Double) -> Allowance {
             let end = now.addingTimeInterval(chat ? 217200 : 145200)
             let weekly = QuotaBucket(id: chat ? "weekly" : "gemini-weekly", displayName: "Weekly", windowKind: .weekly,
@@ -61,7 +62,10 @@ extension PanelPreviews {
                     let selection = ForecastSelection()
                     selection.select(provider, cost: !compact)
                     selection.depth = mode != "-classic"
-                    if compact { selection.plannedRate = 20 }
+                    if compact {
+                        selection.plannedRate = 20
+                        selection.showCredits = false
+                    }
                     if mode == "-range" { selection.previewHover = provider == .codex ? 0.45 : 0.89 }
                     let view = ForecastScreen(model: model, selection: selection, now: now, refresh: {})
                         .frame(width: compact ? 710 : 960, height: compact ? 600 : 702)

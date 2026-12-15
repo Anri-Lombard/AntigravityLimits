@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="AntigravityLimits"
+APP_NAME="Limits"
 BUNDLE_ID="${BUNDLE_ID:-com.anrilombard.AntigravityLimits}"
 DEST_APP="${1:-/Applications/${APP_NAME}.app}"
 
@@ -44,9 +44,9 @@ cat > "${STAGE}/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.2.0</string>
+    <string>3.3.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>LSMinimumSystemVersion</key>

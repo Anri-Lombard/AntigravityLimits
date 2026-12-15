@@ -81,7 +81,15 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public let fetchedAt: Date
     public let accountEmail: String?
 
-    public init(groups: [QuotaGroup], fetchedAt: Date, accountEmail: String?) {
+    public let credits: CodexCredits?
+    let creditAccount: String?
+    let plan: String?
+
+    public init(groups: [QuotaGroup], fetchedAt: Date, accountEmail: String?, credits: CodexCredits? = nil,
+                creditAccount: String? = nil, plan: String? = nil) {
+        self.credits = credits
+        self.creditAccount = creditAccount ?? accountEmail
+        self.plan = plan
         self.groups = groups
         self.fetchedAt = fetchedAt
         self.accountEmail = accountEmail
@@ -246,10 +254,7 @@ public struct PricingConfig: Codable, Sendable, Equatable {
     )
 
     public static func defaultURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("AntigravityLimits", isDirectory: true)
+        QuotaHistoryStore.appSupportDir()
             .appendingPathComponent("pricing.json")
     }
 

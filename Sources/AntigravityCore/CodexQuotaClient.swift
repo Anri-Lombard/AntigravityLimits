@@ -7,7 +7,8 @@ public actor CodexQuotaClient {
     private let timeout: TimeInterval
 
     public init() {
-        let paths = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+        let paths = ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                     "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
                      "/Applications/Codex.app/Contents/Resources/codex",
                      FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/codex").path]
         executableURL = URL(fileURLWithPath: paths.first(where: FileManager.default.isExecutableFile) ?? paths[0])
@@ -87,7 +88,7 @@ public actor CodexQuotaClient {
                 pending.append(contentsOf: bytes.prefix(length))
             }
         }
-        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"AntigravityLimits","version":"3.2"}}}"#)
+        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"Limits","version":"3.3"}}}"#)
         _ = try receive(1)
         try send(#"{"method":"initialized","params":{}}"#)
         if usage {
@@ -147,8 +148,13 @@ public actor CodexQuotaClient {
             return QuotaGroup(id: key, displayName: key == "codex" ? "Codex" : name, description: nil,
                               buckets: buckets.sorted { rank($0) < rank($1) })
         }
-        guard !groups.isEmpty else { throw CodexQuotaError.noLimitsAvailable }
-        return QuotaSnapshot(groups: groups, fetchedAt: now, accountEmail: account?["email"] as? String)
+        let fallback = (single?["limitId"] as? String ?? "codex") == "codex" ? single : nil
+        let pool = pools["codex"]
+        let credits = CodexCredits.parse((pool?["credits"] ?? fallback?["credits"]) as? Object)
+        guard !groups.isEmpty || credits != nil else { throw CodexQuotaError.noLimitsAvailable }
+        return QuotaSnapshot(groups: groups, fetchedAt: now, accountEmail: account?["email"] as? String,
+                             credits: credits, creditAccount: response["accountId"] as? String,
+                             plan: pool?["planType"] as? String)
     }
 
     static func parseUsage(from data: Data) throws -> [String: Int] {

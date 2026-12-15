@@ -1,9 +1,28 @@
 import AntigravityCore
 import SwiftUI
 
+enum ProviderMode: String, CaseIterable {
+    case both = "Both", chat = "ChatGPT", google = "Antigravity"
+
+    var includesGoogle: Bool { self != .chat }
+    var includesChat: Bool { self != .google }
+    var providers: [UsageProvider] {
+        UsageProvider.allCases.filter { $0 == .codex ? includesChat : includesGoogle }
+    }
+    func resolve(_ preferred: UsageProvider) -> UsageProvider {
+        providers.contains(preferred) ? preferred : (includesChat ? .codex : .antigravity)
+    }
+    static let key = "limitsProviders"
+    static var saved: Self { UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .both }
+}
+
 @MainActor @Observable
 final class Dashboard {
     var appearance = AppAppearance.saved
+    var mode = ProviderMode.saved
+    var creditTrend: CreditTrend?
+    @ObservationIgnored var localCredits = [CreditReading]()
+    @ObservationIgnored var liveCredits = [CreditReading]()
     var google = Allowance()
     var chat = Allowance()
     var insights: MenuInsights?
@@ -14,7 +33,9 @@ final class Dashboard {
     @ObservationIgnored var chatUsage = UsageCacheSnapshot()
 
     func projectChat() {
-        guard let snapshot = chat.snapshot, let group = snapshot.groups.first else { return }
+        guard let snapshot = chat.snapshot else { return }
+        creditTrend = CreditTrend(snapshot: snapshot, local: localCredits, live: liveCredits)
+        guard let group = snapshot.groups.first else { return }
         func estimate(_ kind: QuotaBucket.WindowKind) -> Forecast? {
             guard let bucket = group.buckets.first(where: { $0.windowKind == kind }) else { return nil }
             return AnalyticsEngine.codexForecast(bucket: bucket, history: chat.history, usage: chatUsage, now: snapshot.fetchedAt)
@@ -31,8 +52,8 @@ final class Dashboard {
     var loadingTokens = false
 }
 
-enum MenuAction {
-    case refresh, overview, costs, codex, signIn, launchAtLogin, moveRight, quit, settings
+enum MenuAction: Equatable {
+    case refresh, overview, costs, codex, signIn, launchAtLogin, moveRight, quit, settings, providers(ProviderMode)
 }
 
 struct QuotaCardView: View {
@@ -51,7 +72,7 @@ struct QuotaCardView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("Remaining").font(.system(size: 18, weight: .semibold))
+                Text("Limits").font(.system(size: 18, weight: .semibold))
                 Spacer()
                 AppearanceControl(model: model)
                 if let date = [model.google.snapshot, model.chat.snapshot].compactMap({ $0?.fetchedAt }).min() {
@@ -61,7 +82,7 @@ struct QuotaCardView: View {
                     Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
                         .symbolEffect(.pulse, isActive: refreshing)
                 }
-                .disabled(refreshing).keyboardShortcut("r").help("Refresh both accounts (⌘R)")
+                .disabled(refreshing).keyboardShortcut("r").help("Refresh limits (⌘R)")
                 .accessibilityLabel("Refresh")
                 Button { perform(.settings) } label: {
                     Image(systemName: "ellipsis.circle").font(.system(size: 16)).frame(width: 22, height: 22)
@@ -83,9 +104,20 @@ struct QuotaCardView: View {
 
     private var cards: some View {
         VStack(spacing: 10) {
+            ChoiceStrip(values: ProviderMode.allCases, selected: Binding(get: { model.mode },
+                set: { perform(.providers($0)) }), palette: UsagePalette(scheme: scheme, provider: .codex, depth: true), roomy: true) { mode in
+                HStack(spacing: 5) {
+                    if mode != .both {
+                        let provider: UsageProvider = mode.includesChat ? .codex : .antigravity
+                        Image(nsImage: provider.icon).resizable().frame(width: 17, height: 17)
+                            .foregroundStyle(provider.tint(scheme))
+                    }
+                    Text(mode.rawValue)
+                }
+            }.accessibilityElement(children: .contain).accessibilityLabel("Track providers")
             if let notice = model.notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
-            provider(model.google, google: true, color: indigo)
-            provider(model.chat, google: false, color: teal)
+            if model.mode.includesGoogle { provider(model.google, google: true, color: indigo) }
+            if model.mode.includesChat { provider(model.chat, google: false, color: teal) }
         }
         .padding([.horizontal, .bottom], 12)
     }
@@ -126,6 +158,9 @@ struct QuotaCardView: View {
                     }
                 }.foregroundStyle(.secondary)
             }
+            if !google, let credits = snapshot?.credits {
+                CreditStrip(credits: credits, trend: model.creditTrend, stale: stale, color: accent)
+            }
             if let group {
                 let buckets = group.buckets.sorted { rank($0) < rank($1) }
                 HStack(spacing: 12) {
@@ -144,7 +179,7 @@ struct QuotaCardView: View {
                 ForEach(Array(buckets.dropFirst(2))) { bucket in
                     CompactReading(bucket: bucket, color: accent, now: now)
                 }
-                if !stale, let week = buckets.first(where: { $0.windowKind == .weekly }), !week.expired(at: now) {
+                if !stale, (google || snapshot?.credits == nil || snapshot?.exhaustedUntil == nil), let week = buckets.first(where: { $0.windowKind == .weekly }), !week.expired(at: now) {
                     let points = source.weeklyTrend(for: week, at: now)
                     let forecast = isGemini ? model.insights?.forecast : (google ? nil : model.chatWeekly)
                     let projection = UsageProjection(bucket: week, entries: source.history.weekly, forecast: forecast, now: snapshot?.fetchedAt ?? now)
@@ -189,7 +224,7 @@ struct QuotaCardView: View {
                         }
                     }
                 }
-            } else if source.error == nil {
+            } else if source.error == nil && snapshot == nil {
                 HStack { ProgressView().controlSize(.small); Text("Checking limits…").foregroundStyle(.secondary) }
             }
             if google {

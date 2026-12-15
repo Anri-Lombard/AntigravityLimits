@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let historyStore = QuotaHistoryStore()
     private let chatHistory = QuotaHistoryStore(
         fileURL: QuotaHistoryStore.appSupportDir().appendingPathComponent("codex_history.json"), seedURL: nil)
+    private let creditStore = CreditStore()
     private let codexScanner = CodexActivityScanner()
     private var localCodexHistory = QuotaHistoryData()
     private var liveCodexHistory = QuotaHistoryData()
@@ -96,6 +97,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func perform(_ action: MenuAction) {
         switch action {
+        case let .providers(mode):
+            guard mode != model.mode else { return }
+            model.mode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: ProviderMode.key)
+            if !mode.includesChat {
+                [chatTask, tokenTask, localTask].forEach { $0?.cancel() }
+                localTask = nil
+                model.chat = Allowance()
+                model.dailyTokens = nil
+                model.loadingTokens = false
+                model.tokenCheck = nil
+                model.creditTrend = nil
+                model.chatActivity = nil
+            }
+            if !mode.includesGoogle {
+                googleTask?.cancel()
+                analyticsTask?.cancel()
+                model.google = Allowance()
+                model.insights = nil
+                model.googleActivity = nil
+            }
+            if let selection = forecastWindow?.selection, mode.resolve(selection.provider) != selection.provider {
+                selection.select(mode.resolve(selection.provider))
+            }
+            refresh(force: false)
+            if mode.includesChat && model.tokenCheck == nil { fetchTokens() }
         case .refresh:
             refresh(force: true)
             if model.dailyTokens != nil { fetchTokens() }
@@ -113,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 else { try SMAppService.mainApp.register() }
                 model.loginEnabled = SMAppService.mainApp.status == .enabled
                 model.notice = SMAppService.mainApp.status == .requiresApproval ?
-                    "Allow AntigravityLimits in System Settings → Login Items." : nil
+                    "Allow Limits in System Settings → Login Items." : nil
             } catch { model.notice = "Unable to change login settings." }
         case .signIn: signIn()
         case .quit: NSApp.terminate(nil)
@@ -133,10 +160,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = item("Move to far right", #selector(moveRight))
         menu.addItem(.separator())
         if let email = model.google.snapshot?.accountEmail { menu.addItem(withTitle: email, action: nil, keyEquivalent: "") }
-        _ = item(model.signingIn ? "Waiting for Google…" : "Sign in with Google…", #selector(signIn))
+        if model.mode.includesGoogle {
+            _ = item(model.signingIn ? "Waiting for Google…" : "Sign in with Google…", #selector(signIn))
+        }
         if let email = model.chat.snapshot?.accountEmail { menu.addItem(withTitle: "Codex · " + email, action: nil, keyEquivalent: "") }
         menu.addItem(.separator())
-        _ = item("Quit AntigravityLimits", #selector(quit), key: "q")
+        _ = item("Quit Limits", #selector(quit), key: "q")
         menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.width - menu.size.width - 12, y: view.isFlipped ? 42 : view.bounds.height - 42), in: view)
     }
 
@@ -145,14 +174,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func quit() { perform(.quit) }
 
     private func fetchTokens() {
-        guard !model.loadingTokens else { return }
+        guard model.mode.includesChat, !model.loadingTokens else { return }
         model.loadingTokens = true
         tokenTask = Task {
-            defer { model.loadingTokens = false }
+            defer { if !Task.isCancelled { model.loadingTokens = false } }
             do {
-                model.dailyTokens = try await codex.fetchUsage()
+                let totals = try await codex.fetchUsage()
+                guard !Task.isCancelled else { return }
+                model.dailyTokens = totals
                 model.tokenCheck = Date()
             } catch {
+                guard !Task.isCancelled else { return }
                 model.dailyTokens = nil
                 model.tokenCheck = Date()
             }
@@ -162,42 +194,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func refresh(force: Bool) {
         let now = Date()
         updateStatusBarTitle()
-        if !model.chat.refreshing && (force || model.chat.needsRefresh(at: now)) {
+        if model.mode.includesChat && !model.chat.refreshing && (force || model.chat.needsRefresh(at: now)) {
             updateCodexActivity()
             model.chat.refreshing = true
             chatTask = Task {
-                defer { model.chat.refreshing = false; updateStatusBarTitle() }
+                defer { if !Task.isCancelled { model.chat.refreshing = false; updateStatusBarTitle() } }
                 do {
                     let result = try await codex.fetchSnapshot()
+                    guard !Task.isCancelled else { return }
                     let primary = result.groups.first?.buckets ?? []
                     if model.chat.snapshot?.accountEmail != result.accountEmail {
                         model.dailyTokens = nil
                         model.tokenCheck = nil
                     }
-                    model.chat.snapshot = result
-                    model.chat.error = nil
-                    liveCodexHistory = await chatHistory.record(
+                    let balances = await creditStore.record(result)
+                    guard !Task.isCancelled else { return }
+                    model.liveCredits = balances
+                    let history = await chatHistory.record(
                         weekly: primary.first { $0.windowKind == .weekly },
                         session: primary.first { $0.windowKind == .fiveHour }, at: result.fetchedAt)
+                    guard !Task.isCancelled else { return }
+                    model.chat.snapshot = result
+                    model.chat.error = nil
+                    liveCodexHistory = history
                     model.chat.history = liveCodexHistory.including(localCodexHistory)
                     model.projectChat()
                 } catch {
+                    guard !Task.isCancelled else { return }
                     model.chat.error = error.localizedDescription
                 }
             }
         }
-        guard !model.google.refreshing, !model.signingIn, force || model.google.needsRefresh(at: now) else { return }
+        guard model.mode.includesGoogle, !model.google.refreshing, !model.signingIn, force || model.google.needsRefresh(at: now) else { return }
         model.google.refreshing = true
         googleTask = Task {
-            defer { model.google.refreshing = false; updateStatusBarTitle() }
+            defer { if !Task.isCancelled { model.google.refreshing = false; updateStatusBarTitle() } }
             do {
                 let result = try await client.fetchSnapshot()
+                guard !Task.isCancelled else { return }
                 model.google.snapshot = result
                 model.google.error = nil
-                model.google.history = await historyStore.record(snapshot: result)
+                let history = await historyStore.record(snapshot: result)
+                guard !Task.isCancelled else { return }
+                model.google.history = history
             } catch {
+                let history = await historyStore.load()
+                guard !Task.isCancelled else { return }
                 model.google.error = Self.googleMessage(error)
-                model.google.history = await historyStore.load()
+                model.google.history = history
             }
             updateAnalytics()
         }
@@ -237,13 +281,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateCodexActivity() {
         guard localTask == nil else { return }
         localTask = Task { [codexScanner] in
-            defer { localTask = nil }
+            defer { if !Task.isCancelled { localTask = nil } }
             let now = Date()
-            let (timeline, history, usage) = await Task.detached(priority: .utility) {
+            let (timeline, history, usage, credits) = await Task.detached(priority: .utility) {
                 let result = await codexScanner.refresh(now: now)
                 let timeline = await ActivityTimeline(usage: result.usage, pricing: PricingConfig.loadOrSeed().forCodex(), now: now, fiveMinutes: codexScanner.fiveMinutes, codex: true)
-                return (timeline, result.history, result.usage)
+                return (timeline, result.history, result.usage, result.credits)
             }.value
+            guard !Task.isCancelled else { return }
+            model.localCredits = credits
             model.chatActivity = timeline
             localCodexHistory = history
             model.chat.history = liveCodexHistory.including(history)
@@ -283,13 +329,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let a = reading(gemini, model.google)
         let b = reading(chat, model.chat)
-        let warning = model.google.isStale(at: now) || gemini?.expired(at: now) == true ? nil :
+        let warning = !model.mode.includesGoogle || model.google.isStale(at: now) || gemini?.expired(at: now) == true ? nil :
             QuotaFormatter.menuBarDisplay(snapshot: model.google.snapshot, forecast: model.insights?.forecast).warningSuffix
-        button.image = MenuBarIcon.pair(google: a, chat: b)
+        let credit = model.chat.snapshot?.credits
+        var chatLabel = b
+        if !model.chat.isStale(at: now), let until = model.chat.snapshot?.exhaustedUntil, until > now,
+           case .balance(let value) = credit, value > 0 {
+            chatLabel = CreditText.compact(value) + " cr"
+        }
+        button.image = MenuBarIcon.readings(google: model.mode.includesGoogle ? a : nil,
+                                            chat: model.mode.includesChat ? chatLabel : nil)
         button.imagePosition = .imageLeading
         button.attributedTitle = NSAttributedString(string: warning.map { " \($0)" } ?? "",
             attributes: [.foregroundColor: NSColor.systemOrange, .font: NSFont.menuBarFont(ofSize: 12)])
-        var summary = "Weekly remaining\nAntigravity \(a)\nChatGPT \(b)"
+        var summary = "Weekly remaining"
+        if model.mode.includesGoogle { summary += "\nAntigravity \(a)" }
+        if model.mode.includesChat {
+            summary += "\nChatGPT \(b)"
+            if let credit, !model.chat.isStale(at: now) { summary += "\nCredits · " + CreditText.balance(credit) }
+        }
         if let gemini, !model.google.isStale(at: now), let pace = QuotaPace.compute(for: gemini, now: now) {
             summary += "\nGemini usage vs. even pace  \(pace.signedDeltaText)"
         }
@@ -303,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             controller.onClose = { [weak self] in self?.forecastWindow = nil }
             forecastWindow = controller
         }
-        forecastWindow?.selection.select(provider, cost: cost)
+        forecastWindow?.selection.select(model.mode.resolve(provider), cost: cost)
         forecastWindow?.showWindow(nil)
         NSApp.activate()
         forecastWindow?.window?.makeKeyAndOrderFront(nil)
@@ -312,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
 @main
 @MainActor
-struct AntigravityLimitsMain {
+struct LimitsMain {
     static func main() {
         let args = CommandLine.arguments
         if let idx = args.firstIndex(of: "--render-icon"), idx + 1 < args.count {
@@ -351,6 +409,7 @@ struct AntigravityLimitsMain {
             var chatHistory = QuotaHistoryData()
             var activity: ActivityTimeline?
             var chatUsage = UsageCacheSnapshot()
+            var credits = [CreditReading]()
         }
         let box = LoadedBox()
         Task.detached(priority: .userInitiated) {
@@ -365,6 +424,7 @@ struct AntigravityLimitsMain {
             let local = await scanner.refresh()
             box.chatHistory = box.chatHistory.including(local.history)
             box.chatUsage = local.usage
+            box.credits = local.credits
             box.activity = await ActivityTimeline(usage: local.usage, pricing: pricing.forCodex(), now: Date(), fiveMinutes: scanner.fiveMinutes, codex: true)
             sem.signal()
         }
@@ -407,6 +467,8 @@ struct AntigravityLimitsMain {
         dashboard.chat.history = box.chatHistory
         dashboard.googleActivity = ActivityTimeline(usage: box.usage, pricing: pricing, now: now)
         dashboard.chatActivity = box.activity
+        dashboard.mode = .both
+        dashboard.localCredits = box.credits
         dashboard.chatUsage = box.chatUsage
         dashboard.projectChat()
         dashboard.insights = AnalyticsEngine.buildMenuInsights(snapshot: dashboard.google.snapshot, history: box.history, usage: box.usage, pricing: pricing, isIndexing: false, now: now)

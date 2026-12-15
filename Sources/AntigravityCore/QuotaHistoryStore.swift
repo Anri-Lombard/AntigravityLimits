@@ -39,6 +39,10 @@ public actor QuotaHistoryStore {
     }
 
     public static func appSupportDir() -> URL {
+        if let path = ProcessInfo.processInfo.environment["LIMITS_DATA_DIR"], path.hasPrefix("/") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        // Keep the existing directory across the rename so sign-in and history survive.
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return appSupport.appendingPathComponent("AntigravityLimits", isDirectory: true)

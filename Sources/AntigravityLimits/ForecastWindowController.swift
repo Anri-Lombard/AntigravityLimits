@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor @Observable
 final class ForecastSelection {
     var provider: UsageProvider = .antigravity
+    var showCredits: Bool?
     var session = false
     var cost = true
     var plannedRate: Double?
@@ -15,6 +16,7 @@ final class ForecastSelection {
     var motion = true
 
     func select(_ provider: UsageProvider, cost: Bool? = nil) {
+        showCredits = nil
         self.provider = provider
         if let cost { self.cost = cost }
         session = false
@@ -33,7 +35,7 @@ final class ForecastWindowController: NSWindowController, NSWindowDelegate {
         let win = UsageWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 702),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        win.title = "Usage Depth"
+        win.title = "Limits"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.minSize = NSSize(width: 710, height: 600)
@@ -48,6 +50,7 @@ final class ForecastWindowController: NSWindowController, NSWindowDelegate {
         if !win.setFrameUsingName("UsageDepthPreview") { win.center() }
         super.init(window: win)
         win.delegate = self
+        win.model = model
         win.selection = selection
         win.refresh = refresh
     }
@@ -59,6 +62,7 @@ final class ForecastWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private final class UsageWindow: NSWindow {
+    weak var model: Dashboard?
     weak var selection: ForecastSelection?
     var refresh: (() -> Void)?
 
@@ -71,8 +75,8 @@ private final class UsageWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
             switch event.charactersIgnoringModifiers {
-            case "1": selection?.select(.antigravity)
-            case "2": selection?.select(.codex)
+            case "1": if model?.mode.includesGoogle == true { selection?.select(.antigravity) }
+            case "2": if model?.mode.includesChat == true { selection?.select(.codex) }
             case "d": selection?.depth.toggle()
             case "r": refresh?()
             case "q": NSApp.terminate(nil)
@@ -101,24 +105,22 @@ struct ForecastScreen: View {
         VStack(spacing: 0) {
             header
             VStack(spacing: 16) {
-                if let primary = google ? source.snapshot?.geminiGroup : source.snapshot?.groups.first,
-                   let main = primary.buckets.first(where: { $0.windowKind == .weekly }) ?? primary.buckets.first {
-                    let session = primary.buckets.first { $0.windowKind == .fiveHour }
-                    let bucket = selection.session ? session ?? main : main
-                    if let reset = bucket.resetTime, reset > now, bucket.windowKind.durationSeconds != nil {
-                        let sample = source.snapshot?.fetchedAt ?? now
-                        let historical = bucket.windowKind == .weekly ? source.history.weekly : source.history.session
-                        let estimate = google ? (bucket.windowKind == .weekly ? model.insights?.forecast : model.insights?.sessionForecast) : (bucket.windowKind == .weekly ? model.chatWeekly : model.chatSession)
-                        let projection = UsageProjection(bucket: bucket, entries: historical, forecast: estimate, now: sample)
-                        ForecastHero(bucket: bucket, projection: projection, selection: selection, palette: palette,
-                                     hasSession: session != nil && session != main, stale: source.isStale(at: now),
-                                     now: now, sample: sample, reset: reset)
-                    } else {
-                        unavailable(bucket.expired(at: now) ? "Waiting for the new allowance" : "Reset time unavailable",
-                                    detail: bucket.percentText(at: now))
-                    }
+                if !google, let snapshot = source.snapshot,
+                   let trend = model.creditTrend, case let .balance(amount) = snapshot.credits,
+                   let reset = snapshot.exhaustedUntil ?? snapshot.groups.first?.buckets.first(where: { $0.windowKind == .weekly })?.resetTime,
+                   reset > now, selection.showCredits ?? (snapshot.exhaustedUntil != nil && amount > 0) {
+                    CreditHero(trend: trend, balance: amount, reset: reset, exhausted: snapshot.exhaustedUntil != nil,
+                               stale: source.isStale(at: now), now: now, palette: palette, selection: selection)
                 } else {
-                    unavailable(source.error ?? (source.refreshing ? "Checking limits…" : "Limits unavailable"), detail: nil)
+                    allowance
+                    if !google, let credits = source.snapshot?.credits {
+                        Button { selection.showCredits = true } label: {
+                            HStack {
+                                CreditStrip(credits: credits, trend: model.creditTrend, stale: source.isStale(at: now), color: palette.tint)
+                                if model.creditTrend != nil { Image(systemName: "chevron.right").foregroundStyle(palette.tint) }
+                            }
+                        }.buttonStyle(.plain).disabled(model.creditTrend == nil)
+                    }
                 }
                 ActivityPanel(timeline: google ? model.googleActivity : model.chatActivity,
                               palette: palette, selection: selection, now: now)
@@ -141,9 +143,31 @@ struct ForecastScreen: View {
         .tint(palette.tint)
     }
 
+    @ViewBuilder private var allowance: some View {
+        if let primary = google ? source.snapshot?.geminiGroup : source.snapshot?.groups.first,
+           let main = primary.buckets.first(where: { $0.windowKind == .weekly }) ?? primary.buckets.first {
+            let session = primary.buckets.first { $0.windowKind == .fiveHour }
+            let bucket = selection.session ? session ?? main : main
+            if let reset = bucket.resetTime, reset > now, bucket.windowKind.durationSeconds != nil {
+                let sample = source.snapshot?.fetchedAt ?? now
+                let historical = bucket.windowKind == .weekly ? source.history.weekly : source.history.session
+                let estimate = google ? (bucket.windowKind == .weekly ? model.insights?.forecast : model.insights?.sessionForecast) : (bucket.windowKind == .weekly ? model.chatWeekly : model.chatSession)
+                let projection = UsageProjection(bucket: bucket, entries: historical, forecast: estimate, now: sample)
+                ForecastHero(bucket: bucket, projection: projection, selection: selection, palette: palette,
+                             hasSession: session != nil && session != main, stale: source.isStale(at: now),
+                             now: now, sample: sample, reset: reset)
+            } else {
+                unavailable(bucket.expired(at: now) ? "Waiting for the new allowance" : "Reset time unavailable",
+                            detail: bucket.percentText(at: now))
+            }
+        } else {
+            unavailable(source.error ?? (source.refreshing ? "Checking limits…" : "Limits unavailable"), detail: nil)
+        }
+    }
+
     private var header: some View {
         ZStack {
-            ChoiceStrip(values: UsageProvider.allCases, selected: Binding(get: { selection.provider },
+            ChoiceStrip(values: model.mode.providers, selected: Binding(get: { selection.provider },
                 set: { selection.select($0) }), palette: palette, roomy: true) { provider in
                 HStack(spacing: 6) {
                     Image(nsImage: provider.icon).resizable().frame(width: 19, height: 19)

@@ -10,11 +10,13 @@ struct OrbGauge: View {
     let amount: Double
     let caption: String
     let motion: Bool
+    var customText: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tilt = CGSize.zero
     @State private var rotation = 0.0
     @GestureState private var drag = CGSize.zero
     private var text: String {
+        if let customText { return customText }
         if amount > 0 && amount < 1 { return "<1%" }
         if amount > 99 && amount < 100 { return ">99%" }
         return "\(Int(amount.rounded()))%"
@@ -40,7 +42,7 @@ struct OrbGauge: View {
                 }
                 VStack(spacing: 1) {
                     Text(text).font(.system(size: min(56, diameter * 0.228), weight: .semibold, design: .rounded))
-                        .monospacedDigit().tracking(-1.1)
+                        .monospacedDigit().tracking(-1.1).lineLimit(1).minimumScaleFactor(0.48)
                     Text(caption).font(.system(size: min(14, diameter * 0.077), weight: .medium))
                         .lineLimit(1).minimumScaleFactor(0.82)
                 }

@@ -60,10 +60,7 @@ public actor CredentialsStore {
     }
 
     public static func defaultURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("AntigravityLimits", isDirectory: true)
+        QuotaHistoryStore.appSupportDir()
             .appendingPathComponent("oauth_creds.json")
     }
 
@@ -471,7 +468,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
                 html = "<html><body><h3>Invalid OAuth state</h3></body></html>"
                 result = .failure(QuotaError.loginFailed("State mismatch"))
             } else if let code = items["code"], !code.isEmpty {
-                html = "<html><body><h3>Signed in to AntigravityLimits</h3><p>You can close this tab.</p></body></html>"
+                html = "<html><body><h3>Signed in to Limits</h3><p>You can close this tab.</p></body></html>"
                 result = .success(code)
             } else {
                 html = "<html><body><h3>Missing authorization code</h3></body></html>"

@@ -12,6 +12,7 @@ public actor CodexActivityScanner {
         var events = [Event]()
         var weekly = [QuotaHistoryEntry]()
         var session = [QuotaHistoryEntry]()
+        var credits = [CreditReading]()
     }
 
     private struct Event {
@@ -34,11 +35,12 @@ public actor CodexActivityScanner {
 
     init(sessionsURL: URL, archivedURL: URL) { roots = [sessionsURL, archivedURL] }
 
-    public func refresh(now: Date = Date()) -> (usage: UsageCacheSnapshot, history: QuotaHistoryData) {
+    public func refresh(now: Date = Date()) -> (usage: UsageCacheSnapshot, history: QuotaHistoryData, credits: [CreditReading]) {
         let cutoff = now.addingTimeInterval(-30 * 86400)
         var usage = UsageCacheSnapshot()
         var history = QuotaHistoryData()
         var seen = Set<Event.Identity>()
+        var credits = [CreditReading]()
         var active = Set<URL>()
         var recent = [Int64: [String: TokenUsage]]()
         let fields: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
@@ -62,6 +64,7 @@ public actor CodexActivityScanner {
                         recent[time / 300, default: [:]][event.id.model, default: TokenUsage()].add(event.tokens)
                     }
                 }
+                credits += samples.credits.filter { $0.date >= cutoff && $0.date <= now }
                 history.weekly += samples.weekly.filter { $0.capturedAt >= cutoff && $0.capturedAt <= now }
                 history.session += samples.session.filter { $0.capturedAt >= cutoff && $0.capturedAt <= now }
             }
@@ -70,7 +73,7 @@ public actor CodexActivityScanner {
         fiveMinutes = recent
         history.weekly.sort { $0.capturedAt < $1.capturedAt }
         history.session.sort { $0.capturedAt < $1.capturedAt }
-        return (usage, history)
+        return (usage, history, credits)
     }
 
     private static func scan(url: URL, cutoff: Date, modified: Date, size: Int) -> FileSamples? {
@@ -78,6 +81,14 @@ public actor CodexActivityScanner {
         var samples = FileSamples(modified: modified, size: size)
         var model = "Codex"
         var previous: Int64?
+        var owner: Data?
+        struct SessionHeader: Decodable {
+            struct Metadata: Decodable {
+                let creator_account_id: String?
+                let account_scoped: Bool?
+            }
+            let payload: Metadata
+        }
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         typealias Dict = [String: Any]
@@ -97,7 +108,19 @@ public actor CodexActivityScanner {
                           let used = window["used_percent"] as? Double else { continue }
                     let reset = (window["resets_at"] as? Double).map(Date.init(timeIntervalSince1970:))
                     let entry = QuotaHistoryEntry(capturedAt: date, resetsAt: reset, usedPercent: used)
-                    if minutes == 10080 { samples.weekly.append(entry) }
+                    if minutes == 10080 {
+                        samples.weekly.append(entry)
+                        if let owner, let reset, case let .balance(value) = CodexCredits.parse(rates["credits"] as? Dict) {
+                            let exhausted = ["primary", "secondary"].contains { field in
+                                guard let w = rates[field] as? Dict, let used = w["used_percent"] as? Double,
+                                      let minutes = w["window_minutes"] as? Int else { return false }
+                                return (minutes == 300 || minutes == 10080) && used >= 100
+                            }
+                            samples.credits.append(CreditReading(date: date, balance: value, reset: reset,
+                                                                 plan: rates["plan_type"] as? String, owner: owner,
+                                                                 exhausted: exhausted))
+                        }
+                    }
                     if minutes == 300 { samples.session.append(entry) }
                 }
             }
@@ -123,13 +146,18 @@ public actor CodexActivityScanner {
         }
         // Search line headers before decoding. Large text/tool events never enter the JSON parser.
         let token = Data("\"token_count\"".utf8), context = Data("\"turn_context\"".utf8)
+        let header = Data("\"session_meta\"".utf8)
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset < raw.count {
                 let end = memchr(base.advanced(by: offset), 10, raw.count - offset).map { base.distance(to: $0) } ?? raw.count
                 let prefix = offset..<min(end, offset + 180)
-                if data.range(of: token, in: prefix) != nil || data.range(of: context, in: prefix) != nil {
+                if offset == 0, data.range(of: header, in: prefix) != nil,
+                   let meta = try? JSONDecoder().decode(SessionHeader.self, from: data[offset..<end]).payload,
+                   meta.account_scoped == true {
+                    owner = CreditReading.ownerKey(meta.creator_account_id)
+                } else if data.range(of: token, in: prefix) != nil || data.range(of: context, in: prefix) != nil {
                     consume(data[offset..<end])
                 }
                 offset = end + 1

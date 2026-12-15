@@ -38,20 +38,24 @@ enum MenuBarIcon {
 }
 
 extension MenuBarIcon {
-    static func pair(google: String, chat: String) -> NSImage {
+    static func readings(google: String?, chat: String?) -> NSImage {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.black,
         ]
-        let first = NSAttributedString(string: google, attributes: attributes)
-        let second = NSAttributedString(string: chat, attributes: attributes)
-        let gap = ceil(first.size().width) + 25
-        let image = NSImage(size: NSSize(width: gap + 18 + ceil(second.size().width), height: 18))
+        var entries: [(NSImage, NSAttributedString)] = []
+        if let google { entries.append((makeTemplateImage(size: 15), NSAttributedString(string: google, attributes: attributes))) }
+        if let chat { entries.append((chatGPT, NSAttributedString(string: chat, attributes: attributes))) }
+        let width = entries.reduce(CGFloat(0)) { $0 + $1.0.size.width + 1 + ceil($1.1.size().width) }
+        let image = NSImage(size: NSSize(width: width + (entries.count > 1 ? 9 : 0), height: 18))
         image.lockFocus()
-        makeTemplateImage(size: 15).draw(at: NSPoint(x: 0, y: 1), from: .zero, operation: .sourceOver, fraction: 1)
-        first.draw(at: NSPoint(x: 16, y: floor((18 - first.size().height) / 2)))
-        chatGPT.draw(at: NSPoint(x: gap, y: 0), from: .zero, operation: .sourceOver, fraction: 1)
-        second.draw(at: NSPoint(x: gap + 18, y: floor((18 - second.size().height) / 2)))
+        var x: CGFloat = 0
+        for (icon, text) in entries {
+            icon.draw(at: NSPoint(x: x, y: floor((18 - icon.size.height) / 2)), from: .zero, operation: .sourceOver, fraction: 1)
+            x += icon.size.width + 1
+            text.draw(at: NSPoint(x: x, y: floor((18 - text.size().height) / 2)))
+            x += ceil(text.size().width) + 9
+        }
         image.unlockFocus()
         image.isTemplate = true
         return image
